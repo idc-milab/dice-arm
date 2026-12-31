@@ -14,4 +14,4 @@ for i in range(n):
     errs.append(math.dist(w.locate(d), p[:2]) * 1000)
     got = w.pick(); lifted = a.die_pos()[2] > w.tz + .05; ok += got and lifted
     if not (got and lifted): print("miss", round(r, 3), round(th, 2), "says", got, "err mm", round(errs[-1], 1))
-print(f"seed {seed}: cal worst {c['worst_mm']:.1f} mm, picked {ok}/{n}, location error mean {np.mean(errs):.1f} max {max(errs):.1f} mm, {time.time()-t:.0f}s")
+print(f"seed {seed}: cal worst {c['worst_mm']:.1f} mm, picked {ok}/{n}, location error mean {np.mean(errs):.1f} max {max(errs):.1f} mm, {time.time()-t:.0f}s, arm-table touches {a.touches}, lowest fingertip {a.low*1000:.1f} mm above table")

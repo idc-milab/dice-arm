@@ -3,6 +3,7 @@ import json, math, os, numpy as np, cv2
 import kin
 from detect import find_red
 DIE = 0.025
+CLEAR = 0.004                  # gap between fingertips and table when gripping
 CAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration.json")
 
 
@@ -10,7 +11,7 @@ class Worker:
     def __init__(self, arm, table_z=None, say=print, cal=None):
         self.arm, self.say = arm, say
         self.tz = arm.table_z if table_z is None else table_z
-        self.look = kin.ik(0.115, 0, self.tz + 0.21, math.radians(70))
+        self.look = kin.ik(0.115, 0, self.tz + 0.185, math.radians(70))
         self.H = None if cal is None else np.array(cal["H"])
 
     # --- moves -------------------------------------------------------------
@@ -20,7 +21,11 @@ class Worker:
         self.arm.move(q, max(0.8, 1.6 * far / speed))
 
     def over(self, x, y, h, slow=False):
-        self.go(kin.ik_any(x, y, self.tz + h), 0.25 if slow else 0.6)
+        for up in (0, .002, .004, .006):          # a tilted gripper has a lower corner: lift until it clears
+            q = kin.ik_any(x, y, self.tz + h + up)
+            if kin.lowest(q) >= self.tz + .003: break
+        else: raise ValueError("the fingertips would touch the table")
+        self.go(q, 0.25 if slow else 0.6)
 
     def to_look(self): self.go(self.look)
 
@@ -37,11 +42,11 @@ class Worker:
 
     # --- picking -------------------------------------------------------------
     def grab(self, x, y):
-        self.arm.grip(1); self.over(x, y, .075); self.over(x, y, DIE / 2, slow=True)
+        self.arm.grip(1); self.over(x, y, .065); self.over(x, y, CLEAR, slow=True)
         ok = self.arm.grip(0); self.over(x, y, .09); return ok
 
     def put(self, x, y):
-        self.over(x, y, .06); self.over(x, y, DIE / 2 + .001, slow=True); self.arm.grip(1); self.over(x, y, .075, slow=True)
+        self.over(x, y, .06); self.over(x, y, CLEAR + .001, slow=True); self.arm.grip(1); self.over(x, y, .075, slow=True)
 
     def pick(self):
         self.to_look(); d = self.see()

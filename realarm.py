@@ -9,6 +9,14 @@ import kin
 IDS, GRIP = [11, 12, 13, 14], 15
 MODE, ILIM, TORQUE, HWERR, GOAL_I, P_ACC, P_VEL, GOAL, PRES_I, PRES, VOLT, TEMP = 11, 38, 64, 70, 102, 108, 112, 116, 126, 132, 144, 146
 TICK = 2 * math.pi / 4096
+# How this arm's motors sit compared with ROBOTIS' model: angle = sign * (ticks - zero). NOT CONFIRMED: joint 3 looks
+# reversed from the resting pose in the photo; settle all four by hand before switching the motors on.
+SIGN, ZERO, CONFIRMED = [1, 1, -1, 1], [2048, 2048, 2048, 2048], False
+
+
+def ticks(q): return [round(z + s * v / TICK) for v, s, z in zip(q, SIGN, ZERO)]
+def angle(j, t): return SIGN[j] * (t - ZERO[j]) * TICK
+
 MA = 2.69                                      # mA per current unit
 MAX_STEP = math.radians(60) / 50               # 60 deg/s at 50 Hz
 
@@ -57,12 +65,13 @@ class RealArm:
                           temp=self.rd(i, TEMP, 1), ticks=s32(self.rd(i, PRES, 4)), mA=round(s16(self.rd(i, PRES_I, 2)) * MA), limit=self.rd(i, ILIM, 2))
         return out
 
-    def joints(self): return [(s32(self.rd(i, PRES, 4)) - 2048) * TICK for i in IDS]
+    def joints(self): return [angle(j, s32(self.rd(i, PRES, 4))) for j, i in enumerate(IDS)]
     def currents(self): return [s16(self.rd(i, PRES_I, 2)) * MA for i in IDS]
 
     # --- power ---
     def hold(self, limit_mA=700, grip_mA=250):
         """Take hold of the arm exactly where it is. Motors that already hold are left holding."""
+        if not CONFIRMED: raise ArmStopped("joint directions are not confirmed yet")
         for i in IDS + [GRIP]:
             on, mode = self.rd(i, TORQUE, 1), self.rd(i, MODE, 1)
             if mode != 5:
@@ -78,19 +87,23 @@ class RealArm:
     # --- moves ---
     def _send(self, q):
         g = GroupSyncWrite(self.port, self.pk, GOAL, 4)
-        for i, v in zip(IDS, q): g.addParam(i, struct.pack("<i", round(v / TICK) + 2048))
+        for i, t in zip(IDS, ticks(q)): g.addParam(i, struct.pack("<i", t))
         g.txPacket()
 
     def _state(self):
         g = GroupSyncRead(self.port, self.pk, PRES_I, 10)
         for i in IDS: g.addParam(i)
         if g.txRxPacket() != 0: return None
-        return [(s16(g.getData(i, PRES_I, 2)) * MA, (s32(g.getData(i, PRES, 4)) - 2048) * TICK) for i in IDS]
+        return [(s16(g.getData(i, PRES_I, 2)) * MA, angle(j, s32(g.getData(i, PRES, 4)))) for j, i in enumerate(IDS)]
 
     def move(self, q, seconds, lag=math.radians(12), push=0.9):
         for i, (v, (lo, hi)) in enumerate(zip(q, kin.LIMITS)):
             if not lo <= v <= hi: raise ValueError(f"joint {i+1} past its limit")
-        a = list(self.goal); far = max(abs(x - y) for x, y in zip(q, a))
+        a = list(self.goal)
+        for k in range(21):                       # never aim the fingertips into the table, also on the way
+            if kin.lowest([x + k / 20 * (y - x) for x, y in zip(a, q)]) < min(self.table_z + .002, kin.lowest(a)):
+                raise ValueError("this move would put the fingertips into the table")
+        far = max(abs(x - y) for x, y in zip(q, a))
         n = max(2, int(seconds * 50), math.ceil(1.5 * far / MAX_STEP))
         bad = lost = 0; t0 = time.monotonic()
         try:

@@ -8,7 +8,10 @@ Z2 = 0.017 + 0.0595            # joint 2 above the base
 UP = (0.024, 0.128)            # joint 2 -> joint 3 (forward, up) at zero pose
 LA, AL = math.hypot(*UP), math.atan2(*UP)
 LB = 0.124                     # joint 3 -> joint 4
-LT = 0.126                     # joint 4 -> between the fingertips
+FINGER = 0.0817 + 0.065        # joint 4 -> end of the bare fingers (ROBOTIS mesh)
+COVER = 0.004                  # white covers past the finger ends: A GUESS, measure on the arm
+LT = FINGER + COVER            # joint 4 -> very end of the covered fingertips; every x,y,z here means this point
+TIP_HALF = 0.013               # half the fingertip's height across the gripper, for the lowest corner when tilted
 LIMITS = [(-math.pi, math.pi), (-1.5, 1.5), (-1.5, 1.4), (-1.7, 1.97)]
 
 
@@ -18,6 +21,12 @@ def fk(q):
     r = LA * math.sin(a) + LB * math.cos(b) + LT * math.cos(p)
     z = Z2 + LA * math.cos(a) - LB * math.sin(b) - LT * math.sin(p)
     return r * math.cos(q1), r * math.sin(q1), z, p
+
+
+def lowest(q):
+    """Height of the lowest corner of the fingertips."""
+    _, _, z, p = fk(q)
+    return z - TIP_HALF * abs(math.cos(p))
 
 
 def ik(x, y, z, pitch=math.pi / 2):

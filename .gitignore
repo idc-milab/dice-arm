@@ -4,3 +4,4 @@ __pycache__/
 calibration.json
 opencr/ld/opencr_ld_shell
 card.log
+hand.*

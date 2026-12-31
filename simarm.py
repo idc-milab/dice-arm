@@ -1,5 +1,5 @@
 """Simulated arm on its 131 mm stand, with a table, a 25 mm red die and a camera over the gripper."""
-import math, os, numpy as np, mujoco, cv2
+import math, os, numpy as np, mujoco, cv2, kin
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAND = 0.131
 
@@ -36,9 +36,11 @@ class SimArm:
             for gg in g.geoms:
                 if gg.contype: gg.contype = gg.conaffinity = 0
             # foam-covered fingertips
-            g.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.014, .003, .008], pos=[.042, -sgn * .008, 0], rgba=[.95, .95, .92, 1], friction=[1.5, .02, .001], condim=4)
+            g.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.014, .003, .011], pos=[kin.LT - .0817 - .014, -sgn * .008, 0], rgba=[.95, .95, .92, 1], friction=[1.5, .02, .001], condim=4)
         self.m = s.compile(); self.d = mujoco.MjData(self.m)
         # position gains: hold like the real servos do (small sag)
+        self.touches, self.low, self.table_body = 0, 1.0, 0
+        self.pads = [(i, self.m.geom_size[i]) for i in range(self.m.ngeom) if self.m.geom_type[i] == mujoco.mjtGeom.mjGEOM_BOX and self.m.body(self.m.geom_bodyid[i]).name.startswith("gripper")]
         self.r = mujoco.Renderer(self.m, 480, 640)
         self.noise, self.rng = noise, np.random.default_rng(seed)
         self.q0 = [0, -1.0, 0.9, 0.7]
@@ -48,13 +50,22 @@ class SimArm:
     def _run(self, t):
         for _ in range(int(t / self.m.opt.timestep)): mujoco.mj_step(self.m, self.d)
 
+    def _touch(self):
+        """Count moments where anything of the arm touches the table."""
+        for c in self.d.contact[:self.d.ncon]:
+            b = {self.m.geom_bodyid[c.geom1], self.m.geom_bodyid[c.geom2]}
+            if self.table_body in b and not self.m.body("die").id in b: self.touches += 1
+        for g, half in self.pads:
+            low = self.d.geom_xpos[g][2] - np.abs(self.d.geom_xmat[g].reshape(3, 3)[2]) @ half
+            self.low = min(self.low, low + STAND)
+
     def joints(self): return list(self.d.qpos[:4])
 
     def move(self, q, seconds):
         a = np.array(self.d.ctrl[:4]); n = max(2, int(seconds / .02))
         for i in range(1, n + 1):
             u = i / n; u = u * u * (3 - 2 * u)
-            self.d.ctrl[:4] = a + u * (np.array(q) - a); self._run(.02)
+            self.d.ctrl[:4] = a + u * (np.array(q) - a); self._run(.02); self._touch()
         self._run(.25)
 
     def grip(self, opening):
