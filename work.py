@@ -165,7 +165,7 @@ class Worker:
     def throw_box(self):
         """The throw omer liked, aimed at the middle of the box."""
         import toss
-        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y)))         # start over the middle of the box, wherever it stands
+        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y) - .015))         # start just before the middle of the box, wherever it stands
         self.go(kin.ik(P["r"] * math.cos(t), P["r"] * math.sin(t), self.tz + .17, math.radians(90)), exact=False)
         toss.play_real(self.arm, P, .04); time.sleep(.7)
 
