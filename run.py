@@ -10,14 +10,14 @@ else:
 w.arm.grip(1); w.to_look(); holding = False; n = good = 0
 while True:
     print("\n" + ("Holding the die." if holding else f"Ready. Throw or place the die in front of the arm, 11 to 23 cm from its base.   ({good} of {n} picked)"))
-    try: s = input(("ENTER = put it down" if holding else "Hands clear, then ENTER = pick it up") + "     q = rest and finish: ").strip().lower()
+    try: s = input(("ENTER = let it fall" if holding else "Hands clear, then ENTER = pick it up") + "     q = rest and finish: ").strip().lower()
     except (EOFError, KeyboardInterrupt): s = "q"
     try:
         if s == "q":
             if holding: w.put(.17, 0)
             if rest: print("Folding back to rest..."); rest(w)
             break
-        if holding: w.put(.17, 0); w.to_look(); holding = False; continue
+        if holding: w.drop(); w.to_look(); holding = False; continue
         t = time.time(); holding = w.pick(); n += 1; good += holding
         with open("picks.log", "a") as f: f.write(f"{time.strftime('%F %T')} {'picked' if holding else 'missed'} aim {w.last_aim} {time.time()-t:.0f}s\n")
         if not holding: w.arm.grip(1); w.to_look()
