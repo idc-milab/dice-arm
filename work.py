@@ -16,7 +16,7 @@ class Worker:
         self.H = None if cal is None or "H" not in cal else np.array(cal["H"])
         self.fixed = fixed; self.par = None if fixed else cammodel.P0.copy()
         if cal and "par" in cal: self.par = np.array(cal["par"])
-        self.learned = cal is not None; self.expect = None; self.last_aim = (0, 0, 0); self.wide = False
+        self.learned = cal is not None; self.expect = None; self.last_aim = (0, 0, 0); self.wide = False; self.box = None; self.die_z = self.tz + DIE / 2
 
     # --- moves -------------------------------------------------------------
     pace = 1.0                     # 1 = first careful speed; real.py raises it
@@ -58,7 +58,7 @@ class Worker:
         return self.expect is None or math.dist(p, self.expect) < .05       # while learning we know where it was put
 
     def locate(self, d):
-        if not self.fixed: return cammodel.locate(self.par, self.arm.joints(), np.array(d["center"]), self.tz + DIE / 2)
+        if not self.fixed: return cammodel.locate(self.par, self.arm.joints(), np.array(d["center"]), self.die_z)
         p = self.H @ np.array([*d["center"], 1.0]); return p[0] / p[2], p[1] / p[2]
 
     def blocked(self, im, q, x, y):
@@ -151,6 +151,28 @@ class Worker:
             if side: self.say(f"Something stands right next to the red die, on the arm's {side}. The fingers would hit it. Please move them apart."); return False
         if not self.quiet(): self.say("Still movement in front of the arm, so I'm not going down."); return False
         ok = self.grab(x, y); self.retry = not ok; self.say("Got it." if ok else "I missed it."); return ok
+
+    # --- in a box ----------------------------------------------------------------
+    def use_box(self, box, die_height=.016):
+        """Work inside a box (box.Box). Every move is checked: below the rim, the hand must have room to all the walls."""
+        self.box, self.die_z = box, self.tz + die_height; t = math.atan2(box.y, box.x)
+        self.look = kin.ik(.10 * math.cos(t), .10 * math.sin(t), self.tz + box.H + .108, math.radians(80))
+        def clear(q):
+            x, y, z, _ = kin.fk(q); tip = z - self.tz
+            return tip > box.H + .010 or box.hand_room(x, y, tip) > .003
+        self.arm.extra = clear
+
+    def pick_box(self, grip_at=.014):
+        b, a = self.box, self.arm; over = b.H + .024
+        self.to_look(); d = self.see()
+        if not d: self.say("I can't see the red die in the box."); return False
+        x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)
+        if p is None: self.say("Lost sight of the die from above."); return False
+        x, y = p; room = b.hand_room(x, y, grip_at)
+        self.say(f"Die {x*1000:.0f} mm ahead, {abs(y)*1000:.0f} mm {'left' if y >= 0 else 'right'}; room to the walls {room*1000:.0f} mm.")
+        if room < .004: self.say("Not enough room to the walls, not going down."); return False
+        if not self.quiet(): self.say("Something keeps moving, not going down."); return False
+        self.down(x, y, grip_at); ok = a.grip(0); self.down(x, y, over); self.say("Got it." if ok else "I missed it."); return ok
 
     # --- learning the camera ----------------------------------------------------
     def calibrate(self, points):

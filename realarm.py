@@ -40,7 +40,7 @@ class RealArm:
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
-        self.sag = [0.0] * 4; self.goal = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
+        self.sag = [0.0] * 4; self.goal = None; self.extra = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
         try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
@@ -117,6 +117,8 @@ class RealArm:
             for k in range(1, 11):
                 if not kin.safe([x + k / 10 * (y - x) for x, y in zip(A, B)], self.table_z) and (kin.safe(a, self.table_z) or (B is pts[-1] and k == 10)):
                     raise ValueError("this move would put the fingertips into the table or the plate")
+                if self.extra and not self.extra([x + k / 10 * (y - x) for x, y in zip(A, B)]) and self.extra(a):
+                    raise ValueError("this move would hit the box")
         far = sum(max(abs(x - y) for x, y in zip(A, B)) for A, B in zip(pts, pts[1:])); sag = self.sag; m = len(pts) - 1
         n = max(2, int(seconds * 50), math.ceil(1.5 * far / MAX_STEP))
         bad = lost = 0; t0 = time.monotonic()
