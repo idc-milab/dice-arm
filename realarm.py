@@ -1,0 +1,122 @@
+"""The real arm: five XM430-W350 motors (IDs 11-15) through an OpenCR (usb_to_dxl) or U2D2.
+
+Safety: nothing here switches torque off by itself (the arm would fall), every joint has a current limit,
+moves are streamed in small steps, and a move stops and holds if a joint falls behind or pushes too hard.
+"""
+import math, struct, time
+from dynamixel_sdk import PortHandler, PacketHandler, GroupSyncRead, GroupSyncWrite
+import kin
+IDS, GRIP = [11, 12, 13, 14], 15
+MODE, ILIM, TORQUE, HWERR, GOAL_I, P_ACC, P_VEL, GOAL, PRES_I, PRES, VOLT, TEMP = 11, 38, 64, 70, 102, 108, 112, 116, 126, 132, 144, 146
+TICK = 2 * math.pi / 4096
+MA = 2.69                                      # mA per current unit
+MAX_STEP = math.radians(60) / 50               # 60 deg/s at 50 Hz
+
+
+def s16(v): return v - 65536 if v > 32767 else v
+def s32(v): return v - 2**32 if v > 2**31 - 1 else v
+
+
+class ArmStopped(RuntimeError): pass
+
+
+class RealArm:
+    real = True
+
+    def __init__(self, port, baud=1000000, table_z=-0.131):
+        self.table_z = table_z
+        self.port, self.pk = PortHandler(port), PacketHandler(2.0)
+        if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
+        self.goal = None
+
+    # --- low level ---
+    def rd(self, i, a, n):
+        for _ in range(3):
+            v, c, e = {1: self.pk.read1ByteTxRx, 2: self.pk.read2ByteTxRx, 4: self.pk.read4ByteTxRx}[n](self.port, i, a)
+            if c == 0: return v
+        raise IOError(f"motor {i} does not answer")
+
+    def wr(self, i, a, n, v):
+        v &= (1 << 8 * n) - 1
+        for _ in range(3):
+            c, e = {1: self.pk.write1ByteTxRx, 2: self.pk.write2ByteTxRx, 4: self.pk.write4ByteTxRx}[n](self.port, i, a, v)
+            if c == 0 and not e & 0x7F: return
+        raise IOError(f"motor {i} refused register {a} (error {e})")
+
+    def scan(self):
+        found = {}
+        for i in range(1, 31):
+            model, c, _ = self.pk.ping(self.port, i)
+            if c == 0: found[i] = model
+        return found
+
+    def status(self):
+        out = {}
+        for i in IDS + [GRIP]:
+            out[i] = dict(torque=self.rd(i, TORQUE, 1), mode=self.rd(i, MODE, 1), error=self.rd(i, HWERR, 1), volt=self.rd(i, VOLT, 2) / 10,
+                          temp=self.rd(i, TEMP, 1), ticks=s32(self.rd(i, PRES, 4)), mA=round(s16(self.rd(i, PRES_I, 2)) * MA), limit=self.rd(i, ILIM, 2))
+        return out
+
+    def joints(self): return [(s32(self.rd(i, PRES, 4)) - 2048) * TICK for i in IDS]
+    def currents(self): return [s16(self.rd(i, PRES_I, 2)) * MA for i in IDS]
+
+    # --- power ---
+    def hold(self, limit_mA=700, grip_mA=250):
+        """Take hold of the arm exactly where it is. Motors that already hold are left holding."""
+        for i in IDS + [GRIP]:
+            on, mode = self.rd(i, TORQUE, 1), self.rd(i, MODE, 1)
+            if mode != 5:
+                if on: raise ArmStopped(f"motor {i} is holding in mode {mode}; support the arm by hand before changing it")
+                self.wr(i, MODE, 1, 5)
+            self.wr(i, P_ACC, 4, 0); self.wr(i, P_VEL, 4, 0)
+            now = s32(self.rd(i, PRES, 4))
+            self.wr(i, GOAL_I, 2, int((grip_mA if i == GRIP else limit_mA) / MA))
+            if not on:
+                self.wr(i, GOAL, 4, now); self.wr(i, TORQUE, 1, 1); self.wr(i, GOAL, 4, now)
+        self.limit = limit_mA; self.goal = self.joints()
+
+    # --- moves ---
+    def _send(self, q):
+        g = GroupSyncWrite(self.port, self.pk, GOAL, 4)
+        for i, v in zip(IDS, q): g.addParam(i, struct.pack("<i", round(v / TICK) + 2048))
+        g.txPacket()
+
+    def _state(self):
+        g = GroupSyncRead(self.port, self.pk, PRES_I, 10)
+        for i in IDS: g.addParam(i)
+        if g.txRxPacket() != 0: return None
+        return [(s16(g.getData(i, PRES_I, 2)) * MA, (s32(g.getData(i, PRES, 4)) - 2048) * TICK) for i in IDS]
+
+    def move(self, q, seconds, lag=math.radians(12), push=0.9):
+        for i, (v, (lo, hi)) in enumerate(zip(q, kin.LIMITS)):
+            if not lo <= v <= hi: raise ValueError(f"joint {i+1} past its limit")
+        a = list(self.goal); far = max(abs(x - y) for x, y in zip(q, a))
+        n = max(2, int(seconds * 50), math.ceil(1.5 * far / MAX_STEP))
+        bad = lost = 0; t0 = time.monotonic()
+        try:
+            for k in range(1, n + 1):
+                u = k / n; u = u * u * (3 - 2 * u)
+                self.goal = [x + u * (y - x) for x, y in zip(a, q)]; self._send(self.goal)
+                st = self._state()
+                lost = lost + 1 if st is None else 0
+                if st:
+                    over = [j + 1 for j, (c, p) in enumerate(st) if abs(p - self.goal[j]) > lag or abs(c) > push * self.limit]
+                    bad = bad + 1 if over else 0
+                if bad >= 10 or lost >= 10:
+                    self.stop(); raise ArmStopped("lost contact with the motors" if lost else f"joint {over} is blocked or pushing hard; holding here")
+                time.sleep(max(0, t0 + k * .02 - time.monotonic()))
+        except KeyboardInterrupt:
+            self.stop(); raise
+        time.sleep(.3)
+
+    def stop(self):
+        """Hold where the arm is now."""
+        self.goal = self.joints(); self._send(self.goal)
+
+    def grip(self, opening, closed=None, opened=None):
+        lo = self.grip_closed if closed is None else closed; hi = self.grip_open if opened is None else opened
+        a, b = s32(self.rd(GRIP, PRES, 4)), round(lo + opening * (hi - lo))
+        for k in range(1, 31):
+            self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 30)); time.sleep(.025)
+        time.sleep(.4)
+        return opening < .3 and abs(s32(self.rd(GRIP, PRES, 4)) - lo) > .12 * abs(hi - lo)

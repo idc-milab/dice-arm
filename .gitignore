@@ -1,0 +1,5 @@
+.venv
+os/
+__pycache__/
+calibration.json
+opencr/ld/opencr_ld_shell
