@@ -8,10 +8,11 @@ CAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration.json
 
 
 class Worker:
-    def __init__(self, arm, table_z=None, say=print, cal=None):
+    def __init__(self, arm, table_z=None, say=print, cal=None, fixed=False):
         self.arm, self.say = arm, say
         self.tz = arm.table_z if table_z is None else table_z
         self.look = kin.ik(0.115, 0, self.tz + 0.185, math.radians(70))
+        if fixed: self.look = [0, math.radians(-95), math.radians(70), math.radians(50)]    # camera stands by itself: fold the arm out of its view
         self.H = None if cal is None else np.array(cal["H"])
 
     # --- moves -------------------------------------------------------------
@@ -32,10 +33,15 @@ class Worker:
     # --- seeing --------------------------------------------------------------
     def see(self, tries=5):
         """Median die position over a few pictures, or None."""
-        ds = [d for d in (find_red(self.arm.picture()) for _ in range(tries)) if d]
+        ds = [d for d in (find_red(self.arm.picture(), ok=self.on_table) for _ in range(tries)) if d]
         if len(ds) < (tries + 1) // 2: return None
         u, v = np.median([d["center"] for d in ds], axis=0)
         d = dict(ds[-1]); d["center"] = (float(u), float(v)); return d
+
+    def on_table(self, u, v):
+        """Once the camera is learned, only believe a die inside (or just outside) the arm's reach."""
+        if self.H is None: return True
+        x, y = self.locate({"center": (u, v)}); return x > .05 and math.hypot(x, y) < .32
 
     def locate(self, d):
         p = self.H @ np.array([*d["center"], 1.0]); return p[0] / p[2], p[1] / p[2]

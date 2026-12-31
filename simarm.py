@@ -8,7 +8,7 @@ class SimArm:
     real = False
     table_z = -STAND
 
-    def __init__(self, die=(0.17, 0.0, 0.0), cam_err=(0, 0, 0), noise=0.0, seed=0):
+    def __init__(self, die=(0.17, 0.0, 0.0), cam_err=(0, 0, 0), noise=0.0, seed=0, fixed=False):
         d = f"{HERE}/model/robotis_open_manipulator_x"
         s = mujoco.MjSpec.from_file(f"{d}/open_manipulator_x.xml")
         s.meshdir = f"{d}/assets"
@@ -31,6 +31,12 @@ class SimArm:
         t = math.radians(20) + cam_err[2]
         f = np.array([math.cos(t), 0, -math.sin(t)]); xax = np.array([0, -1, 0]); yax = np.cross(-f, xax)
         l5.add_camera(name="cam", pos=[.03 + cam_err[0], cam_err[1], .075], fovy=50, xyaxes=[*xax, *yax])
+        # a phone standing at the side of the table, and red chairs behind it
+        pos, at = np.array([.42, -.28, .22]), np.array([.17, 0, -STAND]); f = (at - pos) / np.linalg.norm(at - pos)
+        xax = np.cross(f, [0, 0, 1]); xax /= np.linalg.norm(xax); yax = np.cross(xax, f)
+        w.add_camera(name="phone", pos=pos + [cam_err[0], cam_err[1], 0], fovy=48, xyaxes=[*xax, *yax])
+        w.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.1, .1, .15], pos=[-.5, .85, -.1], rgba=[.8, .05, .05, 1])
+        self.cam = "phone" if fixed else "cam"
         for n, sgn in (("gripper_left", 1), ("gripper_right", -1)):
             g = next(b for b in s.bodies if b.name == n)
             g.pos = [.0817, sgn * .021, kin.LT * math.sin(kin.TIP_UP)]      # this arm's fingers sit above the joint line
@@ -79,7 +85,7 @@ class SimArm:
         return opening < .3 and self.d.qpos[4] - lo > .003
 
     def picture(self):
-        self.r.update_scene(self.d, camera="cam"); im = cv2.cvtColor(self.r.render(), cv2.COLOR_RGB2BGR)
+        self.r.update_scene(self.d, camera=self.cam); im = cv2.cvtColor(self.r.render(), cv2.COLOR_RGB2BGR)
         if self.noise: im = np.clip(im + self.rng.normal(0, self.noise, im.shape), 0, 255).astype(np.uint8)
         return im
 

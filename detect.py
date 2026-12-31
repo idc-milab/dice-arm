@@ -2,8 +2,9 @@
 import cv2, numpy as np
 
 
-def find_red(bgr, min_area=0.0008, max_area=0.35):
-    """Return dict(center, angle, area, box) of the best red blob, or None. angle: 0 = sides square to the picture."""
+def find_red(bgr, min_area=0.0002, max_area=0.35, ok=None):
+    """Return dict(center, angle, area, box) of the best red blob, or None. angle: 0 = sides square to the picture.
+    ok(u, v) can rule out places, such as red chairs behind the table."""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(cv2.GaussianBlur(bgr, (5, 5), 0), cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, (0, 110, 50), (9, 255, 255)) | cv2.inRange(hsv, (170, 110, 50), (180, 255, 255))
@@ -22,6 +23,8 @@ def find_red(bgr, min_area=0.0008, max_area=0.35):
         if fill < 0.65 or asp < 0.5:
             continue
         mu = cv2.moments(c)
+        if ok and not ok(mu["m10"] / mu["m00"], mu["m01"] / mu["m00"]):
+            continue
         s = a * fill * asp * (0.3 if cut else 1)
         if best is None or s > best["score"]:
             best = dict(center=(mu["m10"] / mu["m00"], mu["m01"] / mu["m00"]), angle=(ang + 45) % 90 - 45, area=a,

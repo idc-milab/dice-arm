@@ -1,9 +1,9 @@
-"""Learn the camera once, then pick the die from random places. Args: seed picks"""
+"""Learn the camera once, then pick the die from random places. Args: seed picks [fixed]"""
 import sys, math, random, time, numpy as np
 from simarm import SimArm; from work import Worker
-seed, n = int(sys.argv[1]), int(sys.argv[2]); random.seed(seed); t = time.time()
-a = SimArm(die=(.17, 0, 0), noise=5, seed=seed, cam_err=(random.uniform(-.01, .01), random.uniform(-.008, .008), random.uniform(-.12, .12)))
-w = Worker(a, say=lambda s: None); w.to_look(); assert w.grab(.17, 0)
+seed, n, fixed = int(sys.argv[1]), int(sys.argv[2]), len(sys.argv) > 3; random.seed(seed); t = time.time()
+a = SimArm(fixed=fixed, die=(.17, 0, 0), noise=5, seed=seed, cam_err=(random.uniform(-.01, .01), random.uniform(-.008, .008), random.uniform(-.12, .12)))
+w = Worker(a, fixed=fixed, say=lambda s: None); w.to_look(); assert w.grab(.17, 0)
 c = w.calibrate(w.grid()); assert c, "calibration failed"
 ok = 0; errs = []
 for i in range(n):
