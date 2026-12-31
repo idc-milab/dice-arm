@@ -12,7 +12,7 @@ TICK = 2 * math.pi / 4096
 # How this arm's motors sit compared with ROBOTIS' model: angle = sign * (ticks - zero). From the side photo of 31.12
 # 17:12 and the reading at that moment: joints 3 and 4 are assembled 135 and -45 degrees round (three and one steps
 # of the 45-degree horn holes). Signs from moving the loose arm by hand; joint 3's sign follows from the 45-degree steps.
-SIGN, ZERO, CONFIRMED = [1, 1, 1, 1], [2048, 2048, 2048 - 1536, 2048 + 512], True
+SIGN, ZERO, CONFIRMED = [1, 1, 1, 1], [2048, 2028, 490, 2534], True      # horn steps plus the small angles measured with the camera, 31.12 (fit_all.py)
 
 
 def ticks(q, turns=(0, 0, 0, 0)): return [round(z + s * v / TICK) + 4096 * n for v, s, z, n in zip(q, SIGN, ZERO, turns)]
@@ -40,7 +40,7 @@ class RealArm:
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
-        self.goal = None; self.limit = 700; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
+        self.goal = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
         try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
@@ -76,7 +76,7 @@ class RealArm:
     def currents(self): return [s16(self.rd(i, PRES_I, 2)) * MA for i in IDS]
 
     # --- power ---
-    def hold(self, limit_mA=700, grip_mA=650):
+    def hold(self, limit_mA=1000, grip_mA=650):
         """Take hold of the arm exactly where it is. Motors that already hold are left holding."""
         if not CONFIRMED: raise ArmStopped("joint directions are not confirmed yet")
         for i in IDS + [GRIP]:
@@ -156,4 +156,4 @@ class RealArm:
             self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 30)); time.sleep(.025)
         time.sleep(.5); p = s32(self.rd(GRIP, PRES, 4)); span = self.grip_open - self.grip_closed
         if abs(p - a) < 15 and abs(b - a) > 60: raise ArmStopped(f"the fingers are stuck at {p}")
-        return opening < .3 and .2 * span < p - self.grip_closed < .92 * span
+        return opening < .3 and .1 * span < p - self.grip_closed < .92 * span

@@ -8,8 +8,8 @@ Z2 = 0.017 + 0.0595            # joint 2 above the base
 UP = (0.024, 0.128)            # joint 2 -> joint 3 (forward, up) at zero pose
 LA, AL = math.hypot(*UP), math.atan2(*UP)
 LB = 0.124                     # joint 3 -> joint 4
-LT = 0.156                     # joint 4 -> end of the white covers, measured by omer with a ruler
-TIP_UP = math.radians(8)       # that line runs above the gripper's own axis by about this much (from the side photo, +-2 deg)
+LT = 0.147                     # joint 4 -> end of the bare fingers (ROBOTIS mesh; 156 with the white covers, taken off 31.12)
+TIP_UP = math.radians(13)      # the fingertips sit this much above the gripper's own axis; from the side photo with the measured joint angles, fits try 1
 TIP_HALF = 0.013               # half the fingertip's height across the gripper, for the lowest corner when tilted
 LIMITS = [(-math.pi, math.pi), (-1.87, 1.5), (-1.5, 1.4), (-1.7, 1.97)]
 
