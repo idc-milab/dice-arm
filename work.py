@@ -62,18 +62,22 @@ class Worker:
         p = self.H @ np.array([*d["center"], 1.0]); return p[0] / p[2], p[1] / p[2]
 
     def blocked(self, im, q, x, y):
-        """Which finger ('left', 'right') would come down on something next to the die, seen from the looking pose. None if free."""
+        """Which finger ('left', 'right') would come down on something next to the die, seen from the looking pose.
+        None if free, 'hidden' if the gripper itself covers that spot in the picture."""
         hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV); th = math.atan2(y, x); u = np.array([math.cos(th), math.sin(th)]); v = np.array([-u[1], u[0]])
         paper = np.median(hsv[330:500, 400:850, 2])              # brightness and colour strength of the bare table
         plain = np.median(hsv[330:500, 400:850, 1])
+        red = cv2.dilate(((hsv[..., 1] > 70) & ((hsv[..., 0] < 12) | (hsv[..., 0] > 166))).astype(np.uint8), np.ones((11, 11)))      # the die itself and its rim
         for side, s in (("left", 1), ("right", -1)):
-            hit = tot = 0
+            hit = tot = hid = 0
             for lat in np.arange(.018, .033, .002):              # where that finger comes down, 6 to 20 mm above the table
                 for rad in np.arange(-.014, .0145, .004):
                     for z in (.006, .020):
                         p = cammodel.project(self.par, q, (*(np.array([x, y]) + rad * u + s * lat * v), self.tz + z)); a, b = int(p[0]), int(p[1])
-                        if 0 <= a < im.shape[1] and 0 <= b < im.shape[0]: h, sa, br = hsv[b, a]; tot += 1; hit += (sa > plain + 18 and br > 40) or br < .4 * paper
+                        if b > 500: hid += 1                 # the finger housings start here
+                        elif 0 <= a < im.shape[1] and 0 <= b: h, sa, br = (int(c) for c in hsv[b, a]); tot += 1; hit += ((sa > plain + 18 and br > 40) or br < .4 * paper) and not red[b, a]
             if tot and hit / tot > .10: return side
+            if hid > tot * .5: return "hidden"
         return None
 
     # --- picking -------------------------------------------------------------
@@ -140,6 +144,10 @@ class Worker:
             self.wide = abs(d["angle"]) > 25          # corner-on: open wider; the flat fingers turn the die square as they close
         if self.arm.real and not self.fixed:
             side = self.blocked(self.arm.picture(), self.arm.joints(), x, y)
+            if side == "hidden":                                  # far to the side: turn to face the die and look again
+                t = math.atan2(y, x); q = kin.ik(.10 * math.cos(t), .10 * math.sin(t), self.tz + .175, math.radians(80)); self.go(q); self.expect = (x, y); d = self.see()      # a little higher, clear of the round plate; self.expect = None
+                if not d: self.say("Lost sight of the die."); self.retry = True; return False
+                x, y = self.locate(d); side = self.blocked(self.arm.picture(), self.arm.joints(), x, y); side = None if side == "hidden" else side
             if side: self.say(f"Something stands right next to the red die, on the arm's {side}. The fingers would hit it. Please move them apart."); return False
         if not self.quiet(): self.say("Still movement in front of the arm, so I'm not going down."); return False
         ok = self.grab(x, y); self.retry = not ok; self.say("Got it." if ok else "I missed it."); return ok
