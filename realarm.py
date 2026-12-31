@@ -40,7 +40,7 @@ class RealArm:
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
-        self.sag = [0.0] * 4; self.goal = None; self.extra = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
+        self.cancel = False; self.sag = [0.0] * 4; self.goal = None; self.extra = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
         try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
@@ -126,7 +126,7 @@ class RealArm:
             for k in range(1, n + 1):
                 u = k / n; u = u * u * (3 - 2 * u)
                 i = min(int(u * m), m - 1); f = u * m - i; self.goal = [x + f * (y - x) for x, y in zip(pts[i], pts[i + 1])]; self._send([g + s for g, s in zip(self.goal, sag)])
-                st = self._state()
+                self.check(); st = self._state()
                 lost = lost + 1 if st is None else 0
                 if st:
                     over = [j + 1 for j, (c, p) in enumerate(st) if abs(p - self.goal[j]) > lag[j] or abs(c) > push * self.limit]
@@ -143,7 +143,7 @@ class RealArm:
         and start the next move with the same shift, so usually little is left to correct."""
         self.goal = q; t0 = time.monotonic(); last = self.joints(); tol = math.radians(.3 if exact else 2)
         for n in range(40):
-            time.sleep(.04); now = self.joints(); moving = max(abs(x - y) for x, y in zip(now, last)) > math.radians(.12); last = now
+            self.check(); time.sleep(.04); now = self.joints(); moving = max(abs(x - y) for x, y in zip(now, last)) > math.radians(.12); last = now
             e = [w - p for w, p in zip(q, now)]
             if not moving and (not exact or max(abs(x) for x in e[1:]) < tol and abs(e[0]) < math.radians(.5)): return
             if exact and not moving:
@@ -151,13 +151,17 @@ class RealArm:
                 self._send([g + s for g, s in zip(q, self.sag)]); time.sleep(.06)
             if not exact and max(abs(x) for x in e) < tol: return
 
+    def check(self):
+        """Someone pressed stop: hold here and give up the current action."""
+        if self.cancel: self.stop(); raise ArmStopped("stopped by hand")
+
     def stop(self):
         """Hold where the arm is now."""
         self.goal = self.joints(); self.sag = [0.0] * 4; self._send(self.goal)
 
     def grip(self, opening, closed=None, opened=None):
         lo = self.grip_closed if closed is None else closed; hi = self.grip_open if opened is None else opened
-        a, b = s32(self.rd(GRIP, PRES, 4)), round(lo + opening * (hi - lo))
+        self.check(); a, b = s32(self.rd(GRIP, PRES, 4)), round(lo + opening * (hi - lo))
         for k in range(1, 13):
             self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 12)); time.sleep(.02)
         p = a

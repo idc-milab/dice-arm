@@ -56,7 +56,7 @@ def play_real(arm, P, lag=.06):
         arm.goal = list(q); arm._send([g + s for g, s in zip(q, sag)])
         if opened is None and t >= P["let"] - lag:
             arm.wr(GRIP, GOAL, 4, arm.grip_open); opened = time.monotonic() - t0
-        st = arm._state(); lost = lost + 1 if st is None else 0
+        arm.check(); st = arm._state(); lost = lost + 1 if st is None else 0
         if st:
             log.append((time.monotonic() - t0, [p for _, p in st], list(q)))
             if max(abs(p - g) for (_, p), g in zip(st, q)) > math.radians(45): arm.stop(); raise ArmStopped("the throw was blocked")

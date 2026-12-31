@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>זרוע הקוביות</title>
+<style>
+:root{--bg:#f4f1ea;--card:#fffdf8;--ink:#1d2320;--soft:#66706a;--line:#dcd6c8;--red:#c8281e;--go:#1f5d4c}
+@media(prefers-color-scheme:dark){:root{--bg:#161a18;--card:#1f2522;--ink:#f0ede4;--soft:#a3ada7;--line:#37403b;--red:#e4483c;--go:#2f8069}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,"Segoe UI",Arial,sans-serif}
+main{max-width:980px;margin:0 auto;padding:16px;display:grid;gap:14px;grid-template-columns:1fr}
+@media(min-width:820px){main{grid-template-columns:1.25fr 1fr;align-items:start}header,footer{grid-column:1/-1}}
+h1{font-size:22px;margin:0}header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#state{font-size:19px;font-weight:650;margin:0 0 2px}#note{color:var(--soft);min-height:1.45em;margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+#cam{width:100%;display:block;border-radius:8px;background:#000;aspect-ratio:4/3;object-fit:cover}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+button{font:inherit;font-weight:650;min-height:56px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;padding:8px}
+button:focus-visible{outline:3px solid var(--go);outline-offset:2px}button:disabled{opacity:.38;cursor:default}
+.main{grid-column:1/-1;background:var(--go);border-color:var(--go);color:#fff}.sure{background:#f2c53d!important;border-color:#f2c53d!important;color:#1d2320!important}
+#stop{width:100%;min-height:76px;font-size:23px;background:var(--red);border-color:var(--red);color:#fff;margin-top:12px}#stop:disabled{opacity:.45}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}.seg button{flex:1;border:0;border-radius:0;min-height:44px;font-weight:500}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+details{color:var(--soft)}pre{white-space:pre-wrap;direction:ltr;text-align:left;font-size:13px;margin:8px 0 0}footer{color:var(--soft);font-size:15px}
+</style></head><body><main>
+<header><h1>זרוע הקוביות</h1><span id="count"></span></header>
+<section class="card"><img id="cam" alt="מה שהמצלמה של הזרוע רואה"></section>
+<section class="card"><p id="state" role="status">מתחבר…</p><p id="note"></p>
+<button id="stop" data-c="stop">עצור</button>
+<div class="grid"><button class="main" data-c="round">סיבוב מלא: הרם, זרוק, קפל</button><button data-c="pick">הרם</button><button data-c="throw">זרוק</button><button data-c="open">פתח אצבעות</button><button data-c="fold">קפל ושחרר</button></div>
+<div class="seg" style="margin-top:12px"><button data-p="box">בקופסה</button><button data-p="table">על השולחן</button></div>
+<details style="margin-top:12px"><summary>יומן</summary><pre id="log"></pre></details></section>
+<footer>הזרוע מהירה, ונופלת כשהחשמל נותק. ידיים בחוץ לפני כל לחיצה. לסיום: "קפל ושחרר", ורק אחר כך לנתק את הסוללה.</footer>
+</main><script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];let S={can:[]},sure=null,timer=0;
+const ST={resting:"במנוחה, מקופלת ורפויה",ready:"מוכנה",holding:"מחזיקה את הקובייה",stopped:"עצורה ומחזיקה במקום",busy:"זזה"},DO={pick:"מרימה",throw:"זורקת",round:"סיבוב מלא",open:"פותחת אצבעות",fold:"מתקפלת"};
+const T=[[/Got it/,"הרמתי!"],[/Trying again/,"פספסתי, מנסה שוב"],[/missed it/,"פספסתי"],[/^Thrown/,"זרקתי"],[/hand or something else/,"יש יד או משהו אחר בקופסה, מחכה"],[/isn't free|keeps moving|Still movement|not going down/,"משהו מפריע, לא יורדת"],[/can't see/,"לא רואה את הקובייה האדומה"],[/Lost sight/,"איבדתי את הקובייה, מסתכלת שוב"],[/Even the closed/,"הקובייה צמודה מדי לדופן. להזיז אותה לאמצע"],[/Too close to a wall/,"הקובייה ליד הדופן, מושכת אותה לאמצע"],[/right next to/,"משהו צמוד לקובייה. להרחיק ביניהם"],[/box moved|too far to trust/,"הקופסה זזה"],[/^Die /,"מצאתי את הקובייה"],[/reach/,"הקובייה מחוץ לטווח"],[/stopped by hand|Stop pressed/,"נעצרה בלחיצה"],[/no power/,"אין חשמל למנועים: לבדוק סוללה ומתג"],[/USB cable/,"כבל ה-USB של לוח המנועים לא מחובר לפאי"],[/resting pose/,"הזרוע לא במנוחה. לקפל אותה בעדינות ביד ולנסות שוב"],[/Folded/,"התקפלה. אפשר לנתק"],[/blocked|pushing/,"משהו חסם את הזרוע"],[/something is moving|Something is moving/,"משהו זז מול הזרוע, מחכה"],[/camera/i,"המצלמה לא עונה"]];
+const he=n=>{for(const[r,t]of T)if(r.test(n))return t;return n||""};
+function draw(){$("#state").textContent=S.state=="busy"?(DO[S.doing]||"זזה")+"…":ST[S.state]||"אין קשר עם הזרוע";$("#note").textContent=he(S.note);
+ $$("[data-c]").forEach(b=>{b.disabled=!S.can.includes(b.dataset.c);b.dataset.t??=b.textContent;const y=sure==b.dataset.c&&!b.disabled;b.classList.toggle("sure",y);b.textContent=y?"ידיים בחוץ? ללחוץ שוב":b.dataset.t});
+ $$("[data-p]").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.p==S.place);b.disabled=S.state=="busy"});
+ $("#count").textContent=S.count?`הורמה ${S.count.picked} מתוך ${S.count.tried}`:"";$("#log").textContent=(S.log||[]).join("\n")}
+async function post(u){try{const r=await fetch(u,{method:"POST",headers:{"X-Arm":"1"}});S=await r.json()}catch{S={can:["stop"],note:"",state:"?"}}draw()}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b||b.disabled)return;if(b.dataset.p)return post("/place/"+b.dataset.p);const c=b.dataset.c;
+ if(c=="stop"){sure=null;return post("/do/stop")}if(sure!=c){sure=c;clearTimeout(timer);timer=setTimeout(()=>{sure=null;draw()},3500);return draw()}sure=null;clearTimeout(timer);post("/do/"+c)});
+document.addEventListener("keydown",e=>{if(e.key=="Escape")post("/do/stop")});
+async function poll(){try{S=await(await fetch("/state",{signal:AbortSignal.timeout(3000)})).json()}catch{S={can:[],state:"?"}}draw();setTimeout(poll,S.state=="busy"?300:900)}
+function cam(){const i=new Image;i.onload=()=>{$("#cam").src=i.src;setTimeout(cam,document.hidden?3000:500)};i.onerror=()=>setTimeout(cam,3000);i.src="/camera.jpg?"+Date.now()}
+poll();cam()</script></body></html>

@@ -5,6 +5,7 @@ from detect import find_red
 DIE = 0.025
 CLEAR = 0.006                  # gap between fingertips and table when gripping
 CAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration.json")
+BOX = os.environ.get("DICE_BOX", os.path.join(os.path.dirname(CAL), "box.json"))      # last known place of the box
 
 
 class Worker:
@@ -87,6 +88,7 @@ class Worker:
         if not self.arm.real: return True
         t0 = time.time(); said = False
         while time.time() - t0 < tries:
+            self.arm.check()
             p, n = [cv2.GaussianBlur(cv2.cvtColor(self.arm.picture(), cv2.COLOR_BGR2GRAY)[330:540, 330:960], (9, 9), 0).astype(int) for _ in range(2)]
             if (abs(p - n - (p - n).mean()) > 25).mean() < .003: return True      # a change of light over the whole picture is not a hand
             if not said and time.time() - t0 > .8: said = True; self.say("Something is moving in front of the arm, waiting.")
@@ -181,6 +183,7 @@ class Worker:
         """The die once it has stopped rolling."""
         t = time.time(); old = None
         while time.time() - t < wait:
+            self.arm.check()
             d = self.see()
             if d and old and math.dist(d["center"], old["center"]) < 1.5: return d
             old = d; time.sleep(.12)
@@ -189,6 +192,7 @@ class Worker:
     def box_free(self, wait=25):
         t = time.time(); said = False
         while time.time() - t < wait:
+            self.arm.check()
             if self.quiet(2) and self.occupied(self.arm.picture(), self.arm.joints()) < .03: return True
             if not said: said = True; self.say("There is a hand or something else in the box, waiting.")
             time.sleep(.3)
@@ -225,7 +229,7 @@ class Worker:
         n, s, mm = refine(b, a.picture(), a.joints(), self.par, self.tz)
         if mm > 2: self.say(f"The box moved {mm:.0f} mm.")
         if mm > 35: self.say("That is too far to trust; look at the box again."); return False
-        self.use_box(n, self.die_z - self.tz); b = self.box; json.dump(dict(box=[b.x, b.y, b.th, b.L, b.W]), open(os.path.join(os.path.dirname(CAL), "box.json"), "w"))
+        self.use_box(n, self.die_z - self.tz); b = self.box; json.dump(dict(box=[b.x, b.y, b.th, b.L, b.W]), open(BOX, "w"))
         if not d: self.say("I can't see the red die in the box."); return False
         x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)
         if p is None:
