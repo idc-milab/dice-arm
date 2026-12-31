@@ -1,5 +1,5 @@
 """Look for the die, learn where picture points are on the table, and pick the die up."""
-import json, math, os, numpy as np, cv2
+import json, math, os, time, numpy as np, cv2
 import kin, cammodel
 from detect import find_red
 DIE = 0.025
@@ -16,26 +16,35 @@ class Worker:
         self.H = None if cal is None or "H" not in cal else np.array(cal["H"])
         self.fixed = fixed; self.par = None if fixed else cammodel.P0.copy()
         if cal and "par" in cal: self.par = np.array(cal["par"])
-        self.learned = cal is not None; self.expect = None
+        self.learned = cal is not None; self.expect = None; self.last_aim = (0, 0, 0); self.wide = False
 
     # --- moves -------------------------------------------------------------
-    def go(self, q, speed=0.6):
+    pace = 1.0                     # 1 = first careful speed; real.py raises it
+
+    def go(self, q, speed=0.6, exact=True, via=None):
         """speed in rad/s of the fastest joint"""
+        if self.arm.real:
+            far = max(abs(a - b) for a, b in zip(q, self.arm.joints()))
+            return self.arm.move(q, max(.8 / self.pace, 1.6 * far / speed / self.pace), exact, via)
         far = max(abs(a - b) for a, b in zip(q, self.arm.joints()))
         self.arm.move(q, max(0.8, 1.6 * far / speed))
 
-    def over(self, x, y, h, slow=False):
+    def over(self, x, y, h, slow=False, exact=True):
+        self.go(self.pose(x, y, h), 0.25 if slow else 0.6, *(() if not self.arm.real else (exact,)))
+
+    def pose(self, x, y, h):
         for up in (0, .002, .004, .006):          # a tilted gripper has a lower corner: lift until it clears
             q = kin.ik_any(x, y, self.tz + h + up)
             if kin.lowest(q) >= self.tz + .003: break
         else: raise ValueError("the fingertips would touch the table")
-        self.go(q, 0.25 if slow else 0.6)
+        return q
 
     def to_look(self): self.go(self.look)
 
     # --- seeing --------------------------------------------------------------
-    def see(self, tries=5):
+    def see(self, tries=None):
         """Median die position over a few pictures, or None."""
+        tries = tries or (1 if self.arm.real else 5)
         ds = [d for d in (find_red(self.arm.picture(), ok=self.on_table) for _ in range(tries)) if d]
         if len(ds) < (tries + 1) // 2: return None
         u, v = np.median([d["center"] for d in ds], axis=0)
@@ -53,22 +62,69 @@ class Worker:
         p = self.H @ np.array([*d["center"], 1.0]); return p[0] / p[2], p[1] / p[2]
 
     # --- picking -------------------------------------------------------------
+    def quiet(self, tries=20):
+        """True once nothing (a hand) moves over the table in front of the gripper."""
+        if not self.arm.real: return True
+        t0 = time.time(); said = False
+        while time.time() - t0 < tries:
+            p, n = [cv2.GaussianBlur(cv2.cvtColor(self.arm.picture(), cv2.COLOR_BGR2GRAY)[330:540, 330:960], (9, 9), 0).astype(int) for _ in range(2)]
+            if (abs(p - n - (p - n).mean()) > 25).mean() < .003: return True      # a change of light over the whole picture is not a hand
+            if not said and time.time() - t0 > .8: said = True; self.say("Something is moving in front of the arm, waiting.")
+            time.sleep(.1)
+        return False
+
+    def aim(self, x, y, h=.080):
+        """Stand above the die and correct until it sits right between the fingers. Returns x, y or None."""
+        self.over(x, y, h)
+        for n in range(5):
+            self.expect = (x, y); d = self.see(1 if self.arm.real else 3); self.expect = None
+            if not d: return None
+            p, q = np.array(self.locate(d)), self.arm.joints(); t = np.array(kin.fk(q)[:2]); u = np.array([math.cos(q[0]), math.sin(q[0])]); v = np.array([-u[1], u[0]])
+            dr, dl = float((p - t) @ u), float((p - t) @ v); self.last_aim = (dr, dl, d["angle"])
+            if max(abs(dr), abs(dl)) < (.003 if self.arm.real else .002): break
+            x, y = t + dr * u + dl * v; self.over(x, y, h, slow=not self.arm.real)
+        return float(x), float(y)
+
+    def down(self, x, y, h, start=.055):
+        if self.arm.real:                          # one smooth straight line, slowing down at the end
+            z0 = kin.fk(self.arm.joints())[2] - self.tz; hs = [z0 + (h - z0) * k / 6 for k in range(1, 7)]
+            ps = [self.pose(x, y, v) for v in hs]; return self.go(ps[-1], .45, True, ps[:-1])
+        for up in [u for u in (start, .038, .024, .014) if u > h] + [h]: self.over(x, y, up, slow=True)       # short steps keep it straight
+
     def grab(self, x, y):
-        self.arm.grip(1); self.over(x, y, .065); self.over(x, y, CLEAR, slow=True)
-        ok = self.arm.grip(0); self.over(x, y, .09); return ok
+        self.arm.grip(1.12 if self.wide else 1)
+        if self.fixed: self.over(x, y, .075)
+        else:
+            p = self.aim(x, y)
+            if p is None: self.say("Lost sight of the die from above."); return False
+            x, y = p
+        self.down(x, y, CLEAR); ok = self.arm.grip(0); self.over(x, y, .09, exact=False); self.wide = False; return ok
 
     def put(self, x, y):
-        self.over(x, y, .06); self.over(x, y, CLEAR + .001, slow=True); self.arm.grip(1); self.over(x, y, .075, slow=True)
+        self.over(x, y, .06); self.down(x, y, CLEAR + .002, .038); self.arm.grip(1); self.over(x, y, .038, slow=True); self.over(x, y, .09)
 
-    def pick(self):
-        self.to_look(); d = self.see()
-        if not d: self.say("I can't see the red die."); return False
-        p = self.locate(d)
-        x, y = p; r = math.hypot(x, y)
-        if not .10 <= r <= .235: self.say(f"The die is {r*100:.0f} cm from the arm; I can reach 10 to 23 cm."); return False
+    def drop(self, x=.165, y=0, h=.10):
+        """Let the die fall from the air, so nobody knows where and how it lands."""
+        self.over(x, y, h, exact=False); self.arm.grip(1); time.sleep(.3)
+
+    def pick(self, tries=2):
+        """Pick up the die; if it moved meanwhile or was missed, look again and retry."""
+        for n in range(tries):
+            if self.pick_once(): return True
+            if n + 1 < tries and not self.retry: break
+        return False
+
+    def pick_once(self):
+        self.retry = False; self.to_look(); d = self.see()
+        if not d: self.say("I can't see the red die within reach."); return False
+        x, y = self.locate(d); r = math.hypot(x, y)
+        if not .11 <= r <= .235: self.say(f"The die is {r*100:.0f} cm from the arm; I can reach 11 to 23 cm."); return False
         self.say(f"Die found {x*100:.1f} cm forward, {abs(y)*100:.1f} cm {'left' if y >= 0 else 'right'}.")
-        ok = self.grab(x, y)
-        self.say("Got it." if ok else "I missed it."); return ok
+        if not self.fixed:
+            d = dict(d, angle=(d["angle"] + math.degrees(math.atan2(y, x)) + 45) % 90 - 45)      # as seen once the arm faces it
+            self.wide = abs(d["angle"]) > 25          # corner-on: open wider; the flat fingers turn the die square as they close
+        if not self.quiet(): self.say("Still movement in front of the arm, so I'm not going down."); return False
+        ok = self.grab(x, y); self.retry = not ok; self.say("Got it." if ok else "I missed it."); return ok
 
     # --- learning the camera ----------------------------------------------------
     def calibrate(self, points):

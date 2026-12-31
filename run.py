@@ -1,16 +1,25 @@
-"""Press Enter, the arm finds the red die and picks it up.  run.py sim | run.py real PORT"""
-import sys, json, os
-from work import Worker, CAL
-if sys.argv[1] == "sim":
-    from simarm import SimArm; arm = SimArm(noise=4)
+"""Press Enter: the arm finds the red die wherever it lies in reach, and picks it up.   run.py (real arm) | run.py sim"""
+import sys, time, math
+if len(sys.argv) > 1 and sys.argv[1] == "sim":
+    from simarm import SimArm; from work import Worker
+    arm = SimArm(noise=4); w = Worker(arm); w.say = print; w.to_look(); w.grab(.17, 0); w.calibrate(w.grid()); w.put(.17, 0); rest = None
+    class ArmStopped(Exception): pass
 else:
-    sys.exit("The real arm is switched on here after the first supervised movements.")
-w = Worker(arm)
-if arm.real and os.path.exists(CAL): w.H = __import__("numpy").array(json.load(open(CAL))["H"])
-else: w.to_look(); w.grab(.17, 0); w.calibrate(w.grid()); arm.grip(1)
+    from real import connect, rest, ArmStopped
+    print("Connecting to the arm. It will rise slowly, keep clear..."); w = connect()
+w.arm.grip(1); w.to_look(); holding = False; n = good = 0
 while True:
-    try: s = input("\nEnter = pick up the die, q = quit: ")
-    except EOFError: break
-    if s.strip() == "q": break
-    if w.pick():
-        input("Holding the die. Enter = put it down: "); w.put(.17, 0); w.to_look()
+    print("\n" + ("Holding the die." if holding else f"Ready. Throw or place the die in front of the arm, 11 to 23 cm from its base.   ({good} of {n} picked)"))
+    try: s = input(("ENTER = put it down" if holding else "Hands clear, then ENTER = pick it up") + "     q = rest and finish: ").strip().lower()
+    except (EOFError, KeyboardInterrupt): s = "q"
+    try:
+        if s == "q":
+            if holding: w.put(.17, 0)
+            if rest: print("Folding back to rest..."); rest(w)
+            break
+        if holding: w.put(.17, 0); w.to_look(); holding = False; continue
+        t = time.time(); holding = w.pick(); n += 1; good += holding
+        with open("picks.log", "a") as f: f.write(f"{time.strftime('%F %T')} {'picked' if holding else 'missed'} aim {w.last_aim} {time.time()-t:.0f}s\n")
+        if not holding: w.arm.grip(1); w.to_look()
+    except KeyboardInterrupt: print("\nStopped. The arm is holding where it is."); w.arm.stop() if hasattr(w.arm, "stop") else None
+    except (ArmStopped, ValueError, IOError) as e: print("Stopped:", e)

@@ -23,7 +23,7 @@ def angle(j, t):
     return v - 2 * math.pi * round((v - mid) / (2 * math.pi))
 
 MA = 2.69                                      # mA per current unit
-MAX_STEP = math.radians(60) / 50               # 60 deg/s at 50 Hz
+MAX_STEP = math.radians(130) / 50              # 130 deg/s at 50 Hz
 
 
 def s16(v): return v - 65536 if v > 32767 else v
@@ -40,7 +40,7 @@ class RealArm:
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
-        self.goal = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
+        self.sag = [0.0] * 4; self.goal = None; self.limit = 1000; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
         try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
@@ -107,53 +107,61 @@ class RealArm:
         if g.txRxPacket() != 0: return None
         return [(s16(g.getData(i, PRES_I, 2)) * MA, angle(j, s32(g.getData(i, PRES, 4)))) for j, i in enumerate(IDS)]
 
-    def move(self, q, seconds, lag=math.radians(12), push=0.9):
+    def move(self, q, seconds, exact=True, via=None):
+        """Go to q. via = list of poses to pass through evenly (a straight line down); exact=False skips the fine settling."""
+        lag = [math.radians(v) for v in (30, 15, 15, 15)]; push = 0.92
         for i, (v, (lo, hi)) in enumerate(zip(q, kin.LIMITS)):
             if not lo <= v <= hi: raise ValueError(f"joint {i+1} past its limit")
-        a = list(self.goal)
-        for k in range(1, 21):                    # check the whole way, unless it starts out unsafe and gets out
-            if not kin.safe([x + k / 20 * (y - x) for x, y in zip(a, q)], self.table_z) and (kin.safe(a, self.table_z) or k == 20):
-                raise ValueError("this move would put the fingertips into the table or the plate")
-        far = max(abs(x - y) for x, y in zip(q, a))
+        a = list(self.goal); pts = [a] + [list(p) for p in (via or [])] + [list(q)]
+        for A, B in zip(pts, pts[1:]):            # check the whole way, unless it starts out unsafe and gets out
+            for k in range(1, 11):
+                if not kin.safe([x + k / 10 * (y - x) for x, y in zip(A, B)], self.table_z) and (kin.safe(a, self.table_z) or (B is pts[-1] and k == 10)):
+                    raise ValueError("this move would put the fingertips into the table or the plate")
+        far = sum(max(abs(x - y) for x, y in zip(A, B)) for A, B in zip(pts, pts[1:])); sag = self.sag; m = len(pts) - 1
         n = max(2, int(seconds * 50), math.ceil(1.5 * far / MAX_STEP))
         bad = lost = 0; t0 = time.monotonic()
         try:
             for k in range(1, n + 1):
                 u = k / n; u = u * u * (3 - 2 * u)
-                self.goal = [x + u * (y - x) for x, y in zip(a, q)]; self._send(self.goal)
+                i = min(int(u * m), m - 1); f = u * m - i; self.goal = [x + f * (y - x) for x, y in zip(pts[i], pts[i + 1])]; self._send([g + s for g, s in zip(self.goal, sag)])
                 st = self._state()
                 lost = lost + 1 if st is None else 0
                 if st:
-                    over = [j + 1 for j, (c, p) in enumerate(st) if abs(p - self.goal[j]) > lag or abs(c) > push * self.limit]
+                    over = [j + 1 for j, (c, p) in enumerate(st) if abs(p - self.goal[j]) > lag[j] or abs(c) > push * self.limit]
                     bad = bad + 1 if over else 0
                 if bad >= 10 or lost >= 10:
                     self.stop(); raise ArmStopped("lost contact with the motors" if lost else f"joint {over} is blocked or pushing hard; holding here")
                 time.sleep(max(0, t0 + k * .02 - time.monotonic()))
         except KeyboardInterrupt:
             self.stop(); raise
-        self._settle(list(q))
+        self._settle(list(q), exact)
 
-    def _settle(self, q, most=math.radians(5)):
-        """Gravity makes the joints hang a little below what they were asked; shift the command until they are really there."""
-        cmd = list(q)
-        for _ in range(4):
-            time.sleep(.25); e = [w - p for w, p in zip(q, self.joints())]
-            if max(abs(x) for x in e[1:]) < math.radians(.25): break
-            cmd = [c + x if abs(x) > math.radians(.15) and j else c for j, (c, x) in enumerate(zip(cmd, e))]
-            cmd = [max(w - most, min(w + most, c)) for c, w in zip(cmd, q)]
-            for k in range(1, 9): self._send([g + (c - g) * k / 8 for g, c in zip(self.goal, cmd)]); time.sleep(.02)
-            self.goal = cmd
-        time.sleep(.15)
+    def _settle(self, q, exact, most=math.radians(5)):
+        """Gravity makes the joints hang a little below what they were asked. Shift the command until they are really there,
+        and start the next move with the same shift, so usually little is left to correct."""
+        self.goal = q; t0 = time.monotonic(); last = self.joints(); tol = math.radians(.3 if exact else 2)
+        for n in range(40):
+            time.sleep(.04); now = self.joints(); moving = max(abs(x - y) for x, y in zip(now, last)) > math.radians(.12); last = now
+            e = [w - p for w, p in zip(q, now)]
+            if not moving and (not exact or max(abs(x) for x in e[1:]) < tol and abs(e[0]) < math.radians(.5)): return
+            if exact and not moving:
+                self.sag = [0.0] + [max(-most, min(most, s + .9 * x)) for s, x in zip(self.sag[1:], e[1:])]
+                self._send([g + s for g, s in zip(q, self.sag)]); time.sleep(.06)
+            if not exact and max(abs(x) for x in e) < tol: return
 
     def stop(self):
         """Hold where the arm is now."""
-        self.goal = self.joints(); self._send(self.goal)
+        self.goal = self.joints(); self.sag = [0.0] * 4; self._send(self.goal)
 
     def grip(self, opening, closed=None, opened=None):
         lo = self.grip_closed if closed is None else closed; hi = self.grip_open if opened is None else opened
         a, b = s32(self.rd(GRIP, PRES, 4)), round(lo + opening * (hi - lo))
-        for k in range(1, 31):
-            self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 30)); time.sleep(.025)
-        time.sleep(.5); p = s32(self.rd(GRIP, PRES, 4)); span = self.grip_open - self.grip_closed
+        for k in range(1, 13):
+            self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 12)); time.sleep(.02)
+        p = a
+        for _ in range(25):                       # until the fingers stop moving
+            time.sleep(.05); o, p = p, s32(self.rd(GRIP, PRES, 4))
+            if abs(p - o) < 2 and abs(p - a) > 15: break
+        p = s32(self.rd(GRIP, PRES, 4)); span = self.grip_open - self.grip_closed
         if abs(p - a) < 15 and abs(b - a) > 60: raise ArmStopped(f"the fingers are stuck at {p}")
         return opening < .3 and .1 * span < p - self.grip_closed < .92 * span

@@ -7,7 +7,7 @@ class Camera:
         from picamera2 import Picamera2
         self.c = Picamera2()
         from libcamera import Transform                     # the camera is mounted upside down
-        self.c.configure(self.c.create_video_configuration(main={"size": size, "format": "RGB888"}, buffer_count=3, transform=Transform(hflip=1, vflip=1)))  # RGB888 = BGR in memory
+        self.c.configure(self.c.create_video_configuration(main={"size": size, "format": "RGB888"}, buffer_count=4, controls={"FrameRate": 30}, transform=Transform(hflip=1, vflip=1)))  # RGB888 = BGR in memory
         self.c.start(); time.sleep(1.5)
 
     def picture(self):
