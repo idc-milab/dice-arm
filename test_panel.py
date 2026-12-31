@@ -2,6 +2,7 @@
 import json, math, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 import demo_arm, panel      # demo_arm first: it points the code at its own box file
+import realarm; demo_arm.SPEED = 5; realarm.MAX_STEP *= 3      # hurry: nothing real moves here
 c = panel.Controller(demo_arm.make); s = ThreadingHTTPServer(("127.0.0.1", 0), panel.handler(c)); threading.Thread(target=s.serve_forever, daemon=True).start(); U = f"http://127.0.0.1:{s.server_port}"; A = demo_arm.ARM
 def get(p): return urllib.request.urlopen(U + p, timeout=5).read()
 def post(p, h={"X-Arm": "1"}):
@@ -18,7 +19,9 @@ ok("a press from another web page is refused", post("/do/pick", {})[0] == 403 an
 ok("throwing with nothing in the hand is refused", post("/do/throw")[0] == 409)
 ok("pick starts", post("/do/pick")[0] == 200); ok("a second press meanwhile is refused", post("/do/round")[0] == 409); ok("picked", wait() == "holding" and A.held)
 post("/do/throw"); ok("thrown", wait() == "ready" and not A.held and c.count["thrown"] == 1)
-demo_arm.DIE[:] = [.186, -.098]; post("/do/pick"); time.sleep(1.2); post("/do/stop"); t = time.time(); ok("stop works in mid-movement", wait(3) == "stopped" and time.time() - t < .5); p = list(A.t); time.sleep(.6); ok("and the arm holds still after it", A.t == p and A.on)
+demo_arm.DIE[:] = [.186, -.098]; post("/do/pick"); q = list(A.t)
+while c.state == "busy" and max(abs(x - y) for x, y in zip(A.t, q)) < 60: time.sleep(.002)          # it is really moving now
+post("/do/stop"); time.sleep(.1); p = list(A.t); s = wait(5); time.sleep(.6); ok("stop works in mid-movement: still within 0.1 s", s == "stopped" and A.t == p and max(abs(x - y) for x, y in zip(p, q)) >= 60); ok("and the arm keeps holding", A.on)
 post("/do/pick"); ok("works again after a stop", wait() == "holding"); post("/do/fold"); ok("folds and lets go", wait() == "resting" and not A.on)
 demo_arm.DIE[:] = [.186, -.098]; post("/do/pick")
 import kin

@@ -40,9 +40,10 @@ class DemoCamera:
         return im
 
 
+SPEED = 1.8             # like the real arm; the test raises it
 ARM = DemoArm()
 
 
 def make(what):
     if what == "camera": return DemoCamera(ARM)
-    ARM.on = True; ARM.goal = ARM.joints(); w = Worker(ARM, cal=json.load(open(CAL))); w.pace = 1.8; return w
+    ARM.on = True; ARM.goal = ARM.joints(); w = Worker(ARM, cal=json.load(open(CAL))); w.pace = SPEED; return w
