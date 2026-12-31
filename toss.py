@@ -6,6 +6,7 @@ import kin
 # where the hand is and how it swings; pitch 90 = fingers straight down, smaller = fingers swinging forward and up
 STYLE = dict(r=.085, h=.18, back=106, end=60, release=85, t_back=.5, t_flick=.60, lean=.10)      # the throw omer liked, 31.12; fully back the fingers pass 8 mm from the shoulder (simulation), so no more lean back from here
 STYLE_PRINTER = dict(STYLE, r=.155)      # same throw 7 cm further out: with the printer mounted STYLE would hit it. Simulation only, printer place from the design file
+STYLE_BOX = dict(STYLE, r=.155, h=.15, release=80)      # omer: lower and further from the body. For a box or bowl centred 15.5 cm ahead; from simulation
 
 
 def ease(u): return u**3 * (10 - 15 * u + 6 * u * u)
@@ -31,7 +32,7 @@ def plan(turn=0.0, dt=.01, **kw):
     fall = (v[2] + math.sqrt(max(0, v[2]**2 + 2 * 9.81 * (p[2] + .133 - .0125)))) / 9.81
     land = np.array(p[:2]) + v[:2] * fall
     fast = max(abs(x - y) / dt for A, B in zip(Q, Q[1:]) for x, y in zip(A, B))
-    return dict(t=T, q=Q, let=let, speed=float(np.linalg.norm(v)), v=v, land=land, height=p[2] + .133, fast=fast, ready=ready)
+    return dict(r=s["r"], t=T, q=Q, let=let, speed=float(np.linalg.norm(v)), v=v, land=land, height=p[2] + .133, fast=fast, ready=ready)
 
 
 def play_sim(arm, P, lag=0.0):

@@ -162,6 +162,13 @@ class Worker:
             return tip > box.H + .010 or box.hand_room(x, y, tip) > .003
         self.arm.extra = clear
 
+    def throw_box(self):
+        """The throw omer liked, aimed at the middle of the box."""
+        import toss
+        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y)))         # start over the middle of the box, wherever it stands
+        self.go(kin.ik(P["r"] * math.cos(t), P["r"] * math.sin(t), self.tz + .17, math.radians(90)), exact=False)
+        toss.play_real(self.arm, P, .04); time.sleep(.7)
+
     def pick_box(self, grip_at=.014):
         b, a = self.box, self.arm; over = b.H + .024
         self.to_look(); d = self.see()
@@ -169,6 +176,7 @@ class Worker:
         x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)
         if p is None: self.say("Lost sight of the die from above."); return False
         x, y = p; room = b.hand_room(x, y, grip_at)
+        if room < .004: grip_at = .019; room = b.hand_room(x, y, grip_at)          # hold it higher up, so the wings stay above the rim
         self.say(f"Die {x*1000:.0f} mm ahead, {abs(y)*1000:.0f} mm {'left' if y >= 0 else 'right'}; room to the walls {room*1000:.0f} mm.")
         if room < .004: self.say("Not enough room to the walls, not going down."); return False
         if not self.quiet(): self.say("Something keeps moving, not going down."); return False
