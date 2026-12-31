@@ -27,6 +27,15 @@ def project(par, q, pt):
     return np.array([cx + r * X / max(h, 1e-9), cy + r * Y / max(h, 1e-9)])
 
 
+def project_many(par, q, P):
+    """project() for many points at once."""
+    f, k, cx, cy, a, l, u, rx, ry, rz = par
+    o, F, L, N = frame(q); d = np.asarray(P, float) - o - a * F - l * L - u * N; X, Y, Z = -d @ L, -d @ N, d @ F
+    X, Y, Z = X - rz * Y + ry * Z, Y + rz * X - rx * Z, Z - ry * X + rx * Y
+    h = np.hypot(X, Y); t = np.arctan2(h, Z); r = f * (t + k * t**3) / np.maximum(h, 1e-9)
+    return np.column_stack([cx + r * X, cy + r * Y])
+
+
 def locate(par, q, uv, z):
     """Table point (x, y) at height z seen at pixel uv; None if it doesn't settle."""
     p = np.array([.17 * math.cos(q[0]), .17 * math.sin(q[0])])

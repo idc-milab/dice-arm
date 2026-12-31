@@ -39,23 +39,27 @@ def edge_picture(im):
     return np.minimum(np.hypot(gx, gy), 60.0), gx, gy
 
 
-def score(views, par, b, tz):
+def score(views, par, b, tz, m=30):
     """How well the rim's outline lies on edges in the pictures. views = [(joints, edges)]"""
-    s = n = 0; C = b.corners()
+    s = n = 0; C = b.corners(); K = np.linspace(.04, .96, m)[:, None]
     for q, (e, gx, gy) in views:
         for A, B in zip(C, np.roll(C, -1, 0)):
-            P = [cammodel.project(par, q, (*(A + k * (B - A)), tz + b.H)) for k in np.linspace(.04, .96, 40)]; P = np.array(P); D = np.gradient(P, axis=0); D /= np.linalg.norm(D, axis=1)[:, None] + 1e-9
-            for (u, v), (dx, dy) in zip(P, D):
-                a, c = int(round(u)), int(round(v))
-                if 120 < a < 1180 and 100 < c < 505: s += min(abs(gx[c, a] * -dy + gy[c, a] * dx), 60.0); n += 1     # only edges running along the rim count
+            P = cammodel.project_many(par, q, np.column_stack([A + K * (B - A), np.full(m, tz + b.H)])); D = np.gradient(P, axis=0); D /= np.linalg.norm(D, axis=1)[:, None] + 1e-9
+            a, c = np.rint(P[:, 0]).astype(int), np.rint(P[:, 1]).astype(int); ok = (a > 120) & (a < 1180) & (c > 100) & (c < 505)
+            a, c, D = a[ok], c[ok], D[ok]; s += np.minimum(np.abs(gx[c, a] * -D[:, 1] + gy[c, a] * D[:, 0]), 60).sum(); n += int(ok.sum())     # only edges running along the rim count
     return s / max(n, 1), n
 
 
-def refine(b, im, q, par, tz, n=140):
-    """The box may have slid a little: move the known rectangle to where its rim is in this picture. Returns box, score, shift in mm."""
-    V = [(q, edge_picture(im))]; p = np.array([b.x, b.y, b.th]); mk = lambda p: Box(p[0], p[1], p[2], b.L, b.W, b.H, b.floor)
-    s0 = s = score(V, par, b, tz)[0]; rng = np.random.default_rng(0)
-    for k in range(n):
-        t = p + rng.normal(size=3) * [.010, .010, .05] * (1 - .85 * k / n); u = score(V, par, mk(t), tz)[0]
-        if u > s: p, s = t, u
-    return mk(p), s, 1000 * float(np.hypot(p[0] - b.x, p[1] - b.y))
+def refine(b, im, q, par, tz, wide=350, n=80):
+    """The box may have slid: move the known rectangle to where its rim is in this picture. Tries many places first, so it
+    doesn't lock on to a neighbouring edge. Returns box, score, shift in mm."""
+    V = [(q, edge_picture(im))]; mk = lambda p: Box(p[0], p[1], p[2], b.L, b.W, b.H, b.floor); f = lambda p: score(V, par, mk(p), tz)[0]
+    rng = np.random.default_rng(0); p0 = np.array([b.x, b.y, b.th]); C = [p0] + [p0 + rng.normal(size=3) * [.020, .020, .04] for _ in range(wide)]
+    S = sorted(((f(p), tuple(p)) for p in C), reverse=True)[:7]; best = []
+    for s, p in S:
+        p = np.array(p)
+        for k in range(n):
+            t = p + rng.normal(size=3) * [.006, .006, .025] * (1 - .85 * k / n); u = f(t)
+            if u > s: p, s = t, u
+        best.append((s, tuple(p)))
+    s, p = max(best); return mk(p), s, 1000 * float(np.hypot(p[0] - b.x, p[1] - b.y))

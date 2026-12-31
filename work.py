@@ -160,14 +160,15 @@ class Worker:
         self.look = kin.ik(.10 * math.cos(t), .10 * math.sin(t), self.tz + box.H + .108, math.radians(80))
         def clear(q):
             x, y, z, p = kin.fk(q); tip = z - self.tz
-            return tip > box.H + .010 or box.hand_room(x, y, tip, self.half, p) > (.002 if self.half > .02 else -.001)
+            return tip > box.H + .010 or box.hand_room(x, y, tip, self.half, p) > (.002 if self.half > .02 else -.006)
         self.arm.extra = clear
 
     def throw_box(self):
         """The throw omer liked, aimed at the middle of the box."""
         import toss
-        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y) - .050))         # start 5 cm before the middle of the box, wherever it stands
-        self.go(kin.ik(P["r"] * math.cos(t), P["r"] * math.sin(t), self.tz + .17, math.radians(90)), exact=False)
+        t = math.atan2(self.box.y, self.box.x); r = max(.115, math.hypot(self.box.x, self.box.y) - .050)              # start 5 cm before the middle of the box, wherever it stands
+        P = toss.plan(t, **dict(toss.STYLE_BOX, r=r, h=.15 if r > .143 else .178))         # close in, stay above the round plate on the swing back
+        self.go(kin.ik(P["r"] * math.cos(t), P["r"] * math.sin(t), self.tz + .185, math.radians(90)), exact=False)
         toss.play_real(self.arm, P, .04); time.sleep(.7)
 
     def occupied(self, im, q):
@@ -175,6 +176,15 @@ class Worker:
         P = np.array([cammodel.project(self.par, q, (*c, self.tz + self.box.H)) for c in self.box.corners(-.02)]).astype(np.int32); m = np.zeros(im.shape[:2], np.uint8); cv2.fillConvexPoly(m, P, 1); m[505:] = 0
         h = cv2.cvtColor(cv2.GaussianBlur(im, (5, 5), 0), cv2.COLOR_BGR2HSV); die = (h[..., 1] > 120) & ((h[..., 0] < 8) | (h[..., 0] > 170)); blue = (h[..., 0] > 80) & (h[..., 0] < 110)
         odd = ((h[..., 1] > 45) | (h[..., 2] < 90)) & ~die & ~blue & (m > 0); return float(cv2.erode(odd.astype(np.uint8), np.ones((5, 5))).sum() / max(m.sum(), 1))
+
+    def see_still(self, wait=6):
+        """The die once it has stopped rolling."""
+        t = time.time(); old = None
+        while time.time() - t < wait:
+            d = self.see()
+            if d and old and math.dist(d["center"], old["center"]) < 1.5: return d
+            old = d; time.sleep(.12)
+        return old
 
     def box_free(self, wait=25):
         t = time.time(); said = False
@@ -196,9 +206,9 @@ class Worker:
         """The die is too close to a wall for the open fingers: close them, touch its top lightly and pull it towards the middle."""
         b, a = self.box, self.arm; over = b.H + .024; top = self.die_z - self.tz + DIE / 2; self.half = .010
         try:
-            c = np.array([b.x, b.y]) - [x, y]; x, y = np.array([x, y]) + c / np.linalg.norm(c) * .009          # touch it a little on the inner side
+            c = np.array([b.x, b.y]) - [x, y]; x, y = np.array([x, y]) + c / np.linalg.norm(c) * .0115          # touch it a little on the inner side
             room, pitch = max((b.hand_room(x, y, top, self.half, math.radians(p)), -abs(p - 90)) for p in self.tilts(x, y, top)); pitch = math.radians(90 + pitch)
-            if room < .001: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
+            if room < -.004: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
             m = np.array([b.x, b.y]) - [x, y]; far = float(np.linalg.norm(m)); go = min(.055, far); tx, ty = np.array([x, y]) + m / far * go
             self.say(f"Too close to a wall. Pulling the die {go*1000:.0f} mm towards the middle, hand tilted {90-math.degrees(pitch):.0f} deg."); a.grip(0)
             if not self.quiet(): self.say("Something keeps moving, not going down."); return False
@@ -211,14 +221,15 @@ class Worker:
         b, a = self.box, self.arm; over = b.H + .024
         self.to_look()
         if not self.box_free(): self.say("The box isn't free, not going in."); return False
-        d = self.see(); from box import refine
+        d = self.see_still(); from box import refine
         n, s, mm = refine(b, a.picture(), a.joints(), self.par, self.tz)
         if mm > 2: self.say(f"The box moved {mm:.0f} mm.")
         if mm > 35: self.say("That is too far to trust; look at the box again."); return False
         self.use_box(n, self.die_z - self.tz); b = self.box; json.dump(dict(box=[b.x, b.y, b.th, b.L, b.W]), open(os.path.join(os.path.dirname(CAL), "box.json"), "w"))
         if not d: self.say("I can't see the red die in the box."); return False
         x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)
-        if p is None: self.say("Lost sight of the die from above."); return False
+        if p is None:
+            self.say("Lost sight of the die from above, looking again."); return nudges > 0 and self.pick_box(nudges=nudges - 1)
         x, y = p; best = [(b.hand_room(x, y, g, self.half, math.radians(p)), g, p) for g in (grip_at, .019) for p in self.tilts(x, y, g)]
         room, grip_at, p = next((c for c in best if c[0] > .005), max(best)); pitch = None if p == 90 else math.radians(p)
         self.say(f"Die {x*1000:.0f} mm ahead, {abs(y)*1000:.0f} mm {'left' if y >= 0 else 'right'}; room to the walls {room*1000:.0f} mm, tips at {grip_at*1000:.0f} mm, tilt {90-p}.")
