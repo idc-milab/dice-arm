@@ -72,7 +72,7 @@ class Worker:
                 for rad in np.arange(-.014, .0145, .004):
                     for z in (.006, .020):
                         p = cammodel.project(self.par, q, (*(np.array([x, y]) + rad * u + s * lat * v), self.tz + z)); a, b = int(p[0]), int(p[1])
-                        if 0 <= a < im.shape[1] and 0 <= b < im.shape[0]: h, sa, br = hsv[b, a]; tot += 1; hit += (sa > plain + 32 and br > 40) or br < .4 * paper
+                        if 0 <= a < im.shape[1] and 0 <= b < im.shape[0]: h, sa, br = hsv[b, a]; tot += 1; hit += (sa > plain + 18 and br > 40) or br < .4 * paper
             if tot and hit / tot > .10: return side
         return None
 
