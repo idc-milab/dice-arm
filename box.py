@@ -19,12 +19,19 @@ class Box:
         c, s = math.cos(self.th), math.sin(self.th); d = np.asarray(pts) - [self.x, self.y]
         u, v = np.abs(d @ [c, s]), np.abs(d @ [-s, c]); return float(min((self.L / 2 - RIM - u).min(), (self.W / 2 - RIM - v).min()))
 
-    def hand_room(self, x, y, tip, open_half=.031):
-        """Room around the hand standing at x, y with its tips at height 'tip' above the table: fingers, and wings if they are below the rim."""
+    def hand_room(self, x, y, tip, open_half=.031, pitch=math.pi / 2):
+        """Room around the hand standing at x, y with its tips at height 'tip' above the table: fingers, and wings if they are
+        below the rim. pitch < 90 deg: the hand leans back towards the arm, tips forward."""
         t = math.atan2(y, x); u, v = np.array([math.cos(t), math.sin(t)]), np.array([-math.sin(t), math.cos(t)])
-        def rect(half, deep): return [np.array([x, y]) + i * half * v + j * deep * u for i in (-1, 1) for j in (-1, 1)]
-        low = self.room(rect(open_half + .010, .018)) - .010 * (tip < .05)            # walls lean in towards the floor
-        return min(low, self.room(rect(WING[0], WING[1]))) if tip + WING[2] < self.H + .002 else low
+        back = 1 / math.tan(pitch)
+        def rect(half, deep, up=0): return [np.array([x, y]) + i * half * v + (j * deep - up * back) * u for i in (-1, 1) for j in (-1, 1)]
+        # the hand widens upwards and the walls lean out upwards, so compare them at a few heights (sizes from ROBOTIS' mesh)
+        op = .0185 if open_half > .02 else .008; rooms = []
+        for up, half, deep in ((0, .010, .013), (.020, .015, .016), (.045, .022, .018), (.060, .028, .029)):
+            h = tip + up * math.sin(pitch)
+            if h < self.H + .002: rooms.append(self.room(rect(op + half, deep, up * math.sin(pitch))) - .012 * (1 - h / self.H))
+        if tip + WING[2] * math.sin(pitch) - .018 * abs(math.cos(pitch)) < self.H + .002: rooms.append(self.room(rect(WING[0], WING[1], WING[2] * math.sin(pitch))))
+        return min(rooms) if rooms else 1.0
 
 
 def edge_picture(im):
@@ -42,3 +49,13 @@ def score(views, par, b, tz):
                 a, c = int(round(u)), int(round(v))
                 if 120 < a < 1180 and 100 < c < 505: s += min(abs(gx[c, a] * -dy + gy[c, a] * dx), 60.0); n += 1     # only edges running along the rim count
     return s / max(n, 1), n
+
+
+def refine(b, im, q, par, tz, n=140):
+    """The box may have slid a little: move the known rectangle to where its rim is in this picture. Returns box, score, shift in mm."""
+    V = [(q, edge_picture(im))]; p = np.array([b.x, b.y, b.th]); mk = lambda p: Box(p[0], p[1], p[2], b.L, b.W, b.H, b.floor)
+    s0 = s = score(V, par, b, tz)[0]; rng = np.random.default_rng(0)
+    for k in range(n):
+        t = p + rng.normal(size=3) * [.010, .010, .05] * (1 - .85 * k / n); u = score(V, par, mk(t), tz)[0]
+        if u > s: p, s = t, u
+    return mk(p), s, 1000 * float(np.hypot(p[0] - b.x, p[1] - b.y))

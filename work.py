@@ -29,10 +29,11 @@ class Worker:
         far = max(abs(a - b) for a, b in zip(q, self.arm.joints()))
         self.arm.move(q, max(0.8, 1.6 * far / speed))
 
-    def over(self, x, y, h, slow=False, exact=True):
-        self.go(self.pose(x, y, h), 0.25 if slow else 0.6, *(() if not self.arm.real else (exact,)))
+    def over(self, x, y, h, slow=False, exact=True, pitch=None):
+        self.go(self.pose(x, y, h, pitch), 0.25 if slow else 0.6, *(() if not self.arm.real else (exact,)))
 
-    def pose(self, x, y, h):
+    def pose(self, x, y, h, pitch=None):
+        if pitch: return kin.ik(x, y, self.tz + h, pitch)
         for up in (0, .002, .004, .006):          # a tilted gripper has a lower corner: lift until it clears
             q = kin.ik_any(x, y, self.tz + h + up)
             if kin.lowest(q) >= self.tz + .003: break
@@ -104,10 +105,10 @@ class Worker:
             x, y = t + dr * u + dl * v; self.over(x, y, h, slow=not self.arm.real)
         return float(x), float(y)
 
-    def down(self, x, y, h, start=.055):
+    def down(self, x, y, h, start=.055, pitch=None):
         if self.arm.real:                          # one smooth straight line, slowing down at the end
             z0 = kin.fk(self.arm.joints())[2] - self.tz; hs = [z0 + (h - z0) * k / 6 for k in range(1, 7)]
-            ps = [self.pose(x, y, v) for v in hs]; return self.go(ps[-1], .45, True, ps[:-1])
+            ps = [self.pose(x, y, v, pitch) for v in hs]; return self.go(ps[-1], .45, True, ps[:-1])
         for up in [u for u in (start, .038, .024, .014) if u > h] + [h]: self.over(x, y, up, slow=True)       # short steps keep it straight
 
     def grab(self, x, y):
@@ -155,32 +156,78 @@ class Worker:
     # --- in a box ----------------------------------------------------------------
     def use_box(self, box, die_height=.016):
         """Work inside a box (box.Box). Every move is checked: below the rim, the hand must have room to all the walls."""
-        self.box, self.die_z = box, self.tz + die_height; t = math.atan2(box.y, box.x)
+        self.box, self.die_z, self.half = box, self.tz + die_height, .031; t = math.atan2(box.y, box.x)
         self.look = kin.ik(.10 * math.cos(t), .10 * math.sin(t), self.tz + box.H + .108, math.radians(80))
         def clear(q):
-            x, y, z, _ = kin.fk(q); tip = z - self.tz
-            return tip > box.H + .010 or box.hand_room(x, y, tip) > .003
+            x, y, z, p = kin.fk(q); tip = z - self.tz
+            return tip > box.H + .010 or box.hand_room(x, y, tip, self.half, p) > (.002 if self.half > .02 else -.001)
         self.arm.extra = clear
 
     def throw_box(self):
         """The throw omer liked, aimed at the middle of the box."""
         import toss
-        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y) - .015))         # start just before the middle of the box, wherever it stands
+        t = math.atan2(self.box.y, self.box.x); P = toss.plan(t, **dict(toss.STYLE_BOX, r=math.hypot(self.box.x, self.box.y) - .050))         # start 5 cm before the middle of the box, wherever it stands
         self.go(kin.ik(P["r"] * math.cos(t), P["r"] * math.sin(t), self.tz + .17, math.radians(90)), exact=False)
         toss.play_real(self.arm, P, .04); time.sleep(.7)
 
-    def pick_box(self, grip_at=.014):
+    def occupied(self, im, q):
+        """Share of the box (rim outline, visible part) covered by something coloured or dark that is not the red die: a hand, a sleeve."""
+        P = np.array([cammodel.project(self.par, q, (*c, self.tz + self.box.H)) for c in self.box.corners(-.02)]).astype(np.int32); m = np.zeros(im.shape[:2], np.uint8); cv2.fillConvexPoly(m, P, 1); m[505:] = 0
+        h = cv2.cvtColor(cv2.GaussianBlur(im, (5, 5), 0), cv2.COLOR_BGR2HSV); die = (h[..., 1] > 120) & ((h[..., 0] < 8) | (h[..., 0] > 170)); blue = (h[..., 0] > 80) & (h[..., 0] < 110)
+        odd = ((h[..., 1] > 45) | (h[..., 2] < 90)) & ~die & ~blue & (m > 0); return float(cv2.erode(odd.astype(np.uint8), np.ones((5, 5))).sum() / max(m.sum(), 1))
+
+    def box_free(self, wait=25):
+        t = time.time(); said = False
+        while time.time() - t < wait:
+            if self.quiet(2) and self.occupied(self.arm.picture(), self.arm.joints()) < .03: return True
+            if not said: said = True; self.say("There is a hand or something else in the box, waiting.")
+            time.sleep(.3)
+        return False
+
+    def tilts(self, x, y, h):
+        """Hand tilts (90 = straight down) that reach x, y both at height h and above the rim."""
+        out = []
+        for p in (90, 80, 70, 60):
+            try: [kin.ik(x, y, self.tz + v, math.radians(p)) for v in (h - .004, self.box.H + .024)]; out.append(p)
+            except ValueError: pass
+        return out or [90]
+
+    def drag(self, x, y, press=.0035):
+        """The die is too close to a wall for the open fingers: close them, touch its top lightly and pull it towards the middle."""
+        b, a = self.box, self.arm; over = b.H + .024; top = self.die_z - self.tz + DIE / 2; self.half = .010
+        try:
+            c = np.array([b.x, b.y]) - [x, y]; x, y = np.array([x, y]) + c / np.linalg.norm(c) * .009          # touch it a little on the inner side
+            room, pitch = max((b.hand_room(x, y, top, self.half, math.radians(p)), -abs(p - 90)) for p in self.tilts(x, y, top)); pitch = math.radians(90 + pitch)
+            if room < .001: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
+            m = np.array([b.x, b.y]) - [x, y]; far = float(np.linalg.norm(m)); go = min(.055, far); tx, ty = np.array([x, y]) + m / far * go
+            self.say(f"Too close to a wall. Pulling the die {go*1000:.0f} mm towards the middle, hand tilted {90-math.degrees(pitch):.0f} deg."); a.grip(0)
+            if not self.quiet(): self.say("Something keeps moving, not going down."); return False
+            pace, self.pace = self.pace, 1.0; self.over(x, y, over, pitch=pitch); self.down(x, y, top - press, pitch=pitch)
+            pts = [self.pose(x + k / 6 * (tx - x), y + k / 6 * (ty - y), top - press, pitch) for k in range(1, 7)]; self.go(pts[-1], .4, True, pts[:-1])
+            self.down(tx, ty, over, pitch=pitch); self.pace = pace; return True
+        finally: self.half = .031; a.grip(1)
+
+    def pick_box(self, grip_at=.014, nudges=2):
         b, a = self.box, self.arm; over = b.H + .024
-        self.to_look(); d = self.see()
+        self.to_look()
+        if not self.box_free(): self.say("The box isn't free, not going in."); return False
+        d = self.see(); from box import refine
+        n, s, mm = refine(b, a.picture(), a.joints(), self.par, self.tz)
+        if mm > 2: self.say(f"The box moved {mm:.0f} mm.")
+        if mm > 35: self.say("That is too far to trust; look at the box again."); return False
+        self.use_box(n, self.die_z - self.tz); b = self.box; json.dump(dict(box=[b.x, b.y, b.th, b.L, b.W]), open(os.path.join(os.path.dirname(CAL), "box.json"), "w"))
         if not d: self.say("I can't see the red die in the box."); return False
         x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)
         if p is None: self.say("Lost sight of the die from above."); return False
-        x, y = p; room = b.hand_room(x, y, grip_at)
-        if room < .004: grip_at = .019; room = b.hand_room(x, y, grip_at)          # hold it higher up, so the wings stay above the rim
-        self.say(f"Die {x*1000:.0f} mm ahead, {abs(y)*1000:.0f} mm {'left' if y >= 0 else 'right'}; room to the walls {room*1000:.0f} mm.")
-        if room < .004: self.say("Not enough room to the walls, not going down."); return False
+        x, y = p; best = [(b.hand_room(x, y, g, self.half, math.radians(p)), g, p) for g in (grip_at, .019) for p in self.tilts(x, y, g)]
+        room, grip_at, p = next((c for c in best if c[0] > .005), max(best)); pitch = None if p == 90 else math.radians(p)
+        self.say(f"Die {x*1000:.0f} mm ahead, {abs(y)*1000:.0f} mm {'left' if y >= 0 else 'right'}; room to the walls {room*1000:.0f} mm, tips at {grip_at*1000:.0f} mm, tilt {90-p}.")
+        if room < .004:
+            if nudges <= 0: self.say("Not enough room to the walls, not going down."); return False
+            return self.drag(x, y) and self.pick_box(nudges=nudges - 1)
         if not self.quiet(): self.say("Something keeps moving, not going down."); return False
-        self.down(x, y, grip_at); ok = a.grip(0); self.down(x, y, over); self.say("Got it." if ok else "I missed it."); return ok
+        if pitch: self.over(x, y, over, pitch=pitch)
+        self.down(x, y, grip_at, pitch=pitch); ok = a.grip(0); self.down(x, y, over, pitch=pitch); self.say("Got it." if ok else "I missed it."); return ok
 
     # --- learning the camera ----------------------------------------------------
     def calibrate(self, points):
