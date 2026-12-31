@@ -40,7 +40,7 @@ class RealArm:
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
-        self.goal = None
+        self.goal = None; self.limit = 700; self.grip_closed, self.grip_open = 1386, 1850      # end stops 1377 and 1989 (31.12); at the open stop the fingers jam, so stay off it
         try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
@@ -76,7 +76,7 @@ class RealArm:
     def currents(self): return [s16(self.rd(i, PRES_I, 2)) * MA for i in IDS]
 
     # --- power ---
-    def hold(self, limit_mA=700, grip_mA=250):
+    def hold(self, limit_mA=700, grip_mA=650):
         """Take hold of the arm exactly where it is. Motors that already hold are left holding."""
         if not CONFIRMED: raise ArmStopped("joint directions are not confirmed yet")
         for i in IDS + [GRIP]:
@@ -84,6 +84,9 @@ class RealArm:
             if mode != 5:
                 if on: raise ArmStopped(f"motor {i} is holding in mode {mode}; support the arm by hand before changing it")
                 self.wr(i, MODE, 1, 5)
+            # Changing the mode loads its own strong gains. The base joint has about 0.8 deg of play and nothing pressing on it,
+            # so with those it shakes; measured 31.12: 100/0/1000 holds within 0.3 deg without shaking.
+            for r, v in zip((84, 82, 80), (100, 0, 1000) if i == IDS[0] else (800, 0, 4700)): self.wr(i, r, 2, v)
             self.wr(i, P_ACC, 4, 0); self.wr(i, P_VEL, 4, 0)
             now = s32(self.rd(i, PRES, 4))
             self.wr(i, GOAL_I, 2, int((grip_mA if i == GRIP else limit_mA) / MA))
@@ -128,7 +131,19 @@ class RealArm:
                 time.sleep(max(0, t0 + k * .02 - time.monotonic()))
         except KeyboardInterrupt:
             self.stop(); raise
-        time.sleep(.3)
+        self._settle(list(q))
+
+    def _settle(self, q, most=math.radians(5)):
+        """Gravity makes the joints hang a little below what they were asked; shift the command until they are really there."""
+        cmd = list(q)
+        for _ in range(4):
+            time.sleep(.25); e = [w - p for w, p in zip(q, self.joints())]
+            if max(abs(x) for x in e[1:]) < math.radians(.25): break
+            cmd = [c + x if abs(x) > math.radians(.15) and j else c for j, (c, x) in enumerate(zip(cmd, e))]
+            cmd = [max(w - most, min(w + most, c)) for c, w in zip(cmd, q)]
+            for k in range(1, 9): self._send([g + (c - g) * k / 8 for g, c in zip(self.goal, cmd)]); time.sleep(.02)
+            self.goal = cmd
+        time.sleep(.15)
 
     def stop(self):
         """Hold where the arm is now."""
@@ -139,5 +154,6 @@ class RealArm:
         a, b = s32(self.rd(GRIP, PRES, 4)), round(lo + opening * (hi - lo))
         for k in range(1, 31):
             self.wr(GRIP, GOAL, 4, round(a + (b - a) * k / 30)); time.sleep(.025)
-        time.sleep(.4)
-        return opening < .3 and abs(s32(self.rd(GRIP, PRES, 4)) - lo) > .12 * abs(hi - lo)
+        time.sleep(.5); p = s32(self.rd(GRIP, PRES, 4)); span = self.grip_open - self.grip_closed
+        if abs(p - a) < 15 and abs(b - a) > 60: raise ArmStopped(f"the fingers are stuck at {p}")
+        return opening < .3 and .2 * span < p - self.grip_closed < .92 * span

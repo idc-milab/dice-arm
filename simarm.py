@@ -1,5 +1,5 @@
 """Simulated arm on its 131 mm stand, with a table, a 25 mm red die and a camera over the gripper."""
-import math, os, numpy as np, mujoco, cv2, kin
+import math, os, numpy as np, mujoco, cv2, kin, cammodel
 HERE = os.path.dirname(os.path.abspath(__file__))
 STAND = 0.133
 
@@ -28,9 +28,9 @@ class SimArm:
         b.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.0125] * 3, mass=.015, rgba=[.85, .08, .08, 1], friction=[1, .01, .0001], condim=4)
         l5 = next(b for b in s.bodies if b.name == "link5")
         # camera: above the gripper, tilted towards the fingertips (guessed from the photo)
-        t = math.radians(20) + cam_err[2]
-        f = np.array([math.cos(t), 0, -math.sin(t)]); xax = np.array([0, -1, 0]); yax = np.cross(-f, xax)
-        l5.add_camera(name="cam", pos=[.03 + cam_err[0], cam_err[1], .075], fovy=50, xyaxes=[*xax, *yax])
+        self.par = cammodel.P0 + np.array([12, -.02, 6, -5, cam_err[0] * .4, cam_err[1] * .4, cam_err[0] * .3, 0, 0, 0])   # the "real" lens differs a little
+        t = cam_err[2] * .4; f = np.array([math.cos(t), 0, -math.sin(t)]); xax = np.array([0, -1, 0]); yax = np.cross(-f, xax)
+        l5.add_camera(name="cam", pos=self.par[4:7], fovy=140, xyaxes=[*xax, *yax])
         # a phone standing at the side of the table, and red chairs behind it
         pos, at = np.array([.42, -.28, .22]), np.array([.17, 0, -STAND]); f = (at - pos) / np.linalg.norm(at - pos)
         xax = np.cross(f, [0, 0, 1]); xax /= np.linalg.norm(xax); yax = np.cross(xax, f)
@@ -85,7 +85,16 @@ class SimArm:
         return opening < .3 and self.d.qpos[4] - lo > .003
 
     def picture(self):
-        self.r.update_scene(self.d, camera=self.cam); im = cv2.cvtColor(self.r.render(), cv2.COLOR_RGB2BGR)
+        if self.cam == "phone":
+            self.r.update_scene(self.d, camera="phone"); im = cv2.cvtColor(self.r.render(), cv2.COLOR_RGB2BGR)
+        else:                                                   # flat picture bent into the wide lens
+            if not hasattr(self, "w"):
+                self.w = mujoco.Renderer(self.m, 960, 1280); F = 480 / math.tan(math.radians(70)); g, k, cx, cy = self.par[:4]
+                v, u = np.mgrid[0:972, 0:1296].astype(np.float32); u, v = u - cx, v - cy; rr = np.hypot(u, v); t = rr / g
+                for _ in range(6): t = rr / g - k * t**3
+                s = np.where(t < 1.25, F * np.tan(np.minimum(t, 1.3)) / np.maximum(rr, 1e-6), 1e6)
+                self.map = (640 + u * s).astype(np.float32), (480 + v * s).astype(np.float32)
+            self.w.update_scene(self.d, camera="cam"); im = cv2.cvtColor(cv2.remap(self.w.render(), *self.map, cv2.INTER_LINEAR), cv2.COLOR_RGB2BGR)
         if self.noise: im = np.clip(im + self.rng.normal(0, self.noise, im.shape), 0, 255).astype(np.uint8)
         return im
 

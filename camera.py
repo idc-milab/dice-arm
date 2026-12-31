@@ -3,10 +3,11 @@ import time
 
 
 class Camera:
-    def __init__(self, size=(1280, 960)):
+    def __init__(self, size=(1296, 972)):
         from picamera2 import Picamera2
         self.c = Picamera2()
-        self.c.configure(self.c.create_video_configuration(main={"size": size, "format": "RGB888"}, buffer_count=3))  # RGB888 = BGR in memory
+        from libcamera import Transform                     # the camera is mounted upside down
+        self.c.configure(self.c.create_video_configuration(main={"size": size, "format": "RGB888"}, buffer_count=3, transform=Transform(hflip=1, vflip=1)))  # RGB888 = BGR in memory
         self.c.start(); time.sleep(1.5)
 
     def picture(self):
