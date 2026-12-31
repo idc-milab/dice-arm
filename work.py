@@ -61,6 +61,21 @@ class Worker:
         if not self.fixed: return cammodel.locate(self.par, self.arm.joints(), np.array(d["center"]), self.tz + DIE / 2)
         p = self.H @ np.array([*d["center"], 1.0]); return p[0] / p[2], p[1] / p[2]
 
+    def blocked(self, im, q, x, y):
+        """Which finger ('left', 'right') would come down on something next to the die, seen from the looking pose. None if free."""
+        hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV); th = math.atan2(y, x); u = np.array([math.cos(th), math.sin(th)]); v = np.array([-u[1], u[0]])
+        paper = np.median(hsv[330:500, 400:850, 2])              # brightness and colour strength of the bare table
+        plain = np.median(hsv[330:500, 400:850, 1])
+        for side, s in (("left", 1), ("right", -1)):
+            hit = tot = 0
+            for lat in np.arange(.018, .033, .002):              # where that finger comes down, 6 to 20 mm above the table
+                for rad in np.arange(-.014, .0145, .004):
+                    for z in (.006, .020):
+                        p = cammodel.project(self.par, q, (*(np.array([x, y]) + rad * u + s * lat * v), self.tz + z)); a, b = int(p[0]), int(p[1])
+                        if 0 <= a < im.shape[1] and 0 <= b < im.shape[0]: h, sa, br = hsv[b, a]; tot += 1; hit += (sa > plain + 32 and br > 40) or br < .4 * paper
+            if tot and hit / tot > .10: return side
+        return None
+
     # --- picking -------------------------------------------------------------
     def quiet(self, tries=20):
         """True once nothing (a hand) moves over the table in front of the gripper."""
@@ -123,6 +138,9 @@ class Worker:
         if not self.fixed:
             d = dict(d, angle=(d["angle"] + math.degrees(math.atan2(y, x)) + 45) % 90 - 45)      # as seen once the arm faces it
             self.wide = abs(d["angle"]) > 25          # corner-on: open wider; the flat fingers turn the die square as they close
+        if self.arm.real and not self.fixed:
+            side = self.blocked(self.arm.picture(), self.arm.joints(), x, y)
+            if side: self.say(f"Something stands right next to the red die, on the arm's {side}. The fingers would hit it. Please move them apart."); return False
         if not self.quiet(): self.say("Still movement in front of the arm, so I'm not going down."); return False
         ok = self.grab(x, y); self.retry = not ok; self.say("Got it." if ok else "I missed it."); return ok
 
