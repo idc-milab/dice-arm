@@ -8,18 +8,17 @@ Z2 = 0.017 + 0.0595            # joint 2 above the base
 UP = (0.024, 0.128)            # joint 2 -> joint 3 (forward, up) at zero pose
 LA, AL = math.hypot(*UP), math.atan2(*UP)
 LB = 0.124                     # joint 3 -> joint 4
-FINGER = 0.0817 + 0.065        # joint 4 -> end of the bare fingers (ROBOTIS mesh)
-COVER = 0.004                  # white covers past the finger ends: A GUESS, measure on the arm
-LT = FINGER + COVER            # joint 4 -> very end of the covered fingertips; every x,y,z here means this point
+LT = 0.156                     # joint 4 -> end of the white covers, measured by omer with a ruler
+TIP_UP = math.radians(8)       # that line runs above the gripper's own axis by about this much (from the side photo, +-2 deg)
 TIP_HALF = 0.013               # half the fingertip's height across the gripper, for the lowest corner when tilted
-LIMITS = [(-math.pi, math.pi), (-1.5, 1.5), (-1.5, 1.4), (-1.7, 1.97)]
+LIMITS = [(-math.pi, math.pi), (-1.87, 1.5), (-1.5, 1.4), (-1.7, 1.97)]
 
 
 def fk(q):
     q1, q2, q3, q4 = q
     a, b, p = q2 + AL, q2 + q3, q2 + q3 + q4
-    r = LA * math.sin(a) + LB * math.cos(b) + LT * math.cos(p)
-    z = Z2 + LA * math.cos(a) - LB * math.sin(b) - LT * math.sin(p)
+    r = LA * math.sin(a) + LB * math.cos(b) + LT * math.cos(p - TIP_UP)
+    z = Z2 + LA * math.cos(a) - LB * math.sin(b) - LT * math.sin(p - TIP_UP)
     return r * math.cos(q1), r * math.sin(q1), z, p
 
 
@@ -29,10 +28,20 @@ def lowest(q):
     return z - TIP_HALF * abs(math.cos(p))
 
 
+PLATE = (-0.065, 0.109)        # the round black plate the arm stands on: centre behind joint 1 (design file), radius (measured)
+
+
+def safe(q, table_z):
+    """False if the fingertips would be in the table, or low enough to hit the round plate."""
+    x, y, z, _ = fk(q)
+    if lowest(q) < table_z + .002: return False
+    return z > .035 or math.hypot(x - PLATE[0], y) > PLATE[1] + .045
+
+
 def ik(x, y, z, pitch=math.pi / 2):
     """Joint angles that put the fingertips at x,y,z. Raises ValueError if out of reach."""
     r, q1 = math.hypot(x, y), math.atan2(y, x)
-    wr, wz = r - LT * math.cos(pitch), z + LT * math.sin(pitch) - Z2
+    wr, wz = r - LT * math.cos(pitch - TIP_UP), z + LT * math.sin(pitch - TIP_UP) - Z2
     d = math.hypot(wr, wz)
     if not abs(LA - LB) < d < LA + LB:
         raise ValueError(f"out of reach: r={r:.3f} z={z:.3f}")

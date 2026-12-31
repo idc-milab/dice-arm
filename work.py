@@ -3,7 +3,7 @@ import json, math, os, numpy as np, cv2
 import kin
 from detect import find_red
 DIE = 0.025
-CLEAR = 0.004                  # gap between fingertips and table when gripping
+CLEAR = 0.006                  # gap between fingertips and table when gripping
 CAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration.json")
 
 

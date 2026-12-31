@@ -1,7 +1,7 @@
 """Simulated arm on its 131 mm stand, with a table, a 25 mm red die and a camera over the gripper."""
 import math, os, numpy as np, mujoco, cv2, kin
 HERE = os.path.dirname(os.path.abspath(__file__))
-STAND = 0.131
+STAND = 0.133
 
 
 class SimArm:
@@ -33,10 +33,11 @@ class SimArm:
         l5.add_camera(name="cam", pos=[.03 + cam_err[0], cam_err[1], .075], fovy=50, xyaxes=[*xax, *yax])
         for n, sgn in (("gripper_left", 1), ("gripper_right", -1)):
             g = next(b for b in s.bodies if b.name == n)
+            g.pos = [.0817, sgn * .021, kin.LT * math.sin(kin.TIP_UP)]      # this arm's fingers sit above the joint line
             for gg in g.geoms:
                 if gg.contype: gg.contype = gg.conaffinity = 0
             # foam-covered fingertips
-            g.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.014, .003, .011], pos=[kin.LT - .0817 - .014, -sgn * .008, 0], rgba=[.95, .95, .92, 1], friction=[1.5, .02, .001], condim=4)
+            g.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[.014, .003, .011], pos=[kin.LT * math.cos(kin.TIP_UP) - .0817 - .014, -sgn * .008, 0], rgba=[.95, .95, .92, 1], friction=[1.5, .02, .001], condim=4)
         self.m = s.compile(); self.d = mujoco.MjData(self.m)
         # position gains: hold like the real servos do (small sag)
         self.touches, self.low, self.table_body = 0, 1.0, 0

@@ -9,13 +9,18 @@ import kin
 IDS, GRIP = [11, 12, 13, 14], 15
 MODE, ILIM, TORQUE, HWERR, GOAL_I, P_ACC, P_VEL, GOAL, PRES_I, PRES, VOLT, TEMP = 11, 38, 64, 70, 102, 108, 112, 116, 126, 132, 144, 146
 TICK = 2 * math.pi / 4096
-# How this arm's motors sit compared with ROBOTIS' model: angle = sign * (ticks - zero). NOT CONFIRMED: joint 3 looks
-# reversed from the resting pose in the photo; settle all four by hand before switching the motors on.
-SIGN, ZERO, CONFIRMED = [1, 1, -1, 1], [2048, 2048, 2048, 2048], False
+# How this arm's motors sit compared with ROBOTIS' model: angle = sign * (ticks - zero). From the side photo of 31.12
+# 17:12 and the reading at that moment: joints 3 and 4 are assembled 135 and -45 degrees round (three and one steps
+# of the 45-degree horn holes). Signs from moving the loose arm by hand; joint 3's sign follows from the 45-degree steps.
+SIGN, ZERO, CONFIRMED = [1, 1, 1, 1], [2048, 2048, 2048 - 1536, 2048 + 512], True
 
 
-def ticks(q): return [round(z + s * v / TICK) for v, s, z in zip(q, SIGN, ZERO)]
-def angle(j, t): return SIGN[j] * (t - ZERO[j]) * TICK
+def ticks(q, turns=(0, 0, 0, 0)): return [round(z + s * v / TICK) + 4096 * n for v, s, z, n in zip(q, SIGN, ZERO, turns)]
+def angle(j, t):
+    """Motors count whole turns only from switch-on, so take the turn that is physically possible."""
+    v, (lo, hi) = SIGN[j] * (t - ZERO[j]) * TICK, kin.LIMITS[j]
+    mid = (lo + hi) / 2
+    return v - 2 * math.pi * round((v - mid) / (2 * math.pi))
 
 MA = 2.69                                      # mA per current unit
 MAX_STEP = math.radians(60) / 50               # 60 deg/s at 50 Hz
@@ -31,11 +36,13 @@ class ArmStopped(RuntimeError): pass
 class RealArm:
     real = True
 
-    def __init__(self, port, baud=1000000, table_z=-0.131):
+    def __init__(self, port, baud=1000000, table_z=-0.133):
         self.table_z = table_z
         self.port, self.pk = PortHandler(port), PacketHandler(2.0)
         if not self.port.openPort() or not self.port.setBaudRate(baud): raise IOError("can't open " + port)
         self.goal = None
+        try: self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
+        except IOError: self.turns = [0, 0, 0, 0]              # no motor power yet; hold() sets this again
 
     # --- low level ---
     def rd(self, i, a, n):
@@ -82,12 +89,13 @@ class RealArm:
             self.wr(i, GOAL_I, 2, int((grip_mA if i == GRIP else limit_mA) / MA))
             if not on:
                 self.wr(i, GOAL, 4, now); self.wr(i, TORQUE, 1, 1); self.wr(i, GOAL, 4, now)
+        self.turns = [round((s32(self.rd(i, PRES, 4)) - t) / 4096) for i, t in zip(IDS, ticks(self.joints()))]
         self.limit = limit_mA; self.goal = self.joints()
 
     # --- moves ---
     def _send(self, q):
         g = GroupSyncWrite(self.port, self.pk, GOAL, 4)
-        for i, t in zip(IDS, ticks(q)): g.addParam(i, struct.pack("<i", t))
+        for i, t in zip(IDS, ticks(q, self.turns)): g.addParam(i, struct.pack("<i", t))
         g.txPacket()
 
     def _state(self):
@@ -100,9 +108,9 @@ class RealArm:
         for i, (v, (lo, hi)) in enumerate(zip(q, kin.LIMITS)):
             if not lo <= v <= hi: raise ValueError(f"joint {i+1} past its limit")
         a = list(self.goal)
-        for k in range(21):                       # never aim the fingertips into the table, also on the way
-            if kin.lowest([x + k / 20 * (y - x) for x, y in zip(a, q)]) < min(self.table_z + .002, kin.lowest(a)):
-                raise ValueError("this move would put the fingertips into the table")
+        for k in range(1, 21):                    # check the whole way, unless it starts out unsafe and gets out
+            if not kin.safe([x + k / 20 * (y - x) for x, y in zip(a, q)], self.table_z) and (kin.safe(a, self.table_z) or k == 20):
+                raise ValueError("this move would put the fingertips into the table or the plate")
         far = max(abs(x - y) for x, y in zip(q, a))
         n = max(2, int(seconds * 50), math.ceil(1.5 * far / MAX_STEP))
         bad = lost = 0; t0 = time.monotonic()
