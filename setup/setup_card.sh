@@ -1,7 +1,7 @@
 #!/bin/bash
 # Make the arm's Raspberry Pi card. ERASES THE CARD. Usage: bash setup_card.sh diskN SIZE_IN_BYTES
 set -euo pipefail
-cd "$(dirname "$0")"; D=$1; S=$2; IMG=os/os.img; SSID=milab_idc; KEY=$(cat ~/.ssh/swarm_key.pub)
+cd "$(dirname "$0")/.."; D=$1; S=$2; IMG=os/os.img; SSID=milab_idc; KEY=$(cat ~/.ssh/swarm_key.pub)
 [[ $D =~ ^disk[1-9][0-9]*$ ]] || exit 1
 check() { local I; I=$(diskutil info "$D")
   echo "$I" | grep -qE 'Protocol: +(Secure Digital|USB)' && [ "$(diskutil info -plist "$D" | plutil -extract Size raw -)" = "$S" ] && (( S < 140000000000 )) || { echo "This is not the expected card. Stopping, nothing was written."; exit 1; }; }
@@ -12,7 +12,7 @@ while :; do
   (( ${#W} >= 8 && ${#W} <= 63 )) && break; echo "A Wi-Fi password has 8 to 63 characters, try again."
 done
 PSK=$(printf %s "$W" | python3 -c 'import sys,hashlib;print(hashlib.pbkdf2_hmac("sha1",sys.stdin.buffer.read(),sys.argv[1].encode(),4096,32).hex())' "$SSID"); unset W
-if grep -q "$PSK" ../backups/card16-bootfs-2024/firstrun.sh; then echo "     (same password that was saved on this card in 2024)"; fi
+
 echo "2/2  Now the password of this Mac:"; sudo -v
 check; diskutil unmountDisk "$D"
 N=$(stat -f %z "$IMG"); echo "Writing $((N/1000000)) MB, a few minutes..."

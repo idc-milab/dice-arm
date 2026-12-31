@@ -160,7 +160,7 @@ class Worker:
         self.look = kin.ik(.10 * math.cos(t), .10 * math.sin(t), self.tz + box.H + .108, math.radians(80))
         def clear(q):
             x, y, z, p = kin.fk(q); tip = z - self.tz
-            return tip > box.H + .010 or box.hand_room(x, y, tip, self.half, p) > (.002 if self.half > .02 else -.006)
+            return tip > box.H + .010 or box.hand_room(x, y, tip, self.half, p) > (.002 if self.half > .02 else -.010)
         self.arm.extra = clear
 
     def throw_box(self):
@@ -208,7 +208,7 @@ class Worker:
         try:
             c = np.array([b.x, b.y]) - [x, y]; x, y = np.array([x, y]) + c / np.linalg.norm(c) * .0115          # touch it a little on the inner side
             room, pitch = max((b.hand_room(x, y, top, self.half, math.radians(p)), -abs(p - 90)) for p in self.tilts(x, y, top)); pitch = math.radians(90 + pitch)
-            if room < -.004: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
+            if room < -.008: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
             m = np.array([b.x, b.y]) - [x, y]; far = float(np.linalg.norm(m)); go = min(.055, far); tx, ty = np.array([x, y]) + m / far * go
             self.say(f"Too close to a wall. Pulling the die {go*1000:.0f} mm towards the middle, hand tilted {90-math.degrees(pitch):.0f} deg."); a.grip(0)
             if not self.quiet(): self.say("Something keeps moving, not going down."); return False
@@ -238,7 +238,10 @@ class Worker:
             return self.drag(x, y) and self.pick_box(nudges=nudges - 1)
         if not self.quiet(): self.say("Something keeps moving, not going down."); return False
         if pitch: self.over(x, y, over, pitch=pitch)
-        self.down(x, y, grip_at, pitch=pitch); ok = a.grip(0); self.down(x, y, over, pitch=pitch); self.say("Got it." if ok else "I missed it."); return ok
+        if abs(self.last_aim[2]) > 25 and self.box.hand_room(x, y, grip_at, .034, pitch or math.pi / 2) > .004: a.grip(1.12)      # corner-on: open wider
+        self.down(x, y, grip_at, pitch=pitch); ok = a.grip(0); self.down(x, y, over, pitch=pitch); self.say("Got it." if ok else "I missed it.")
+        if not ok and nudges > 0: self.say("Trying again; the squeeze usually turns the die to an easier angle."); return self.pick_box(nudges=nudges - 1)
+        return ok
 
     # --- learning the camera ----------------------------------------------------
     def calibrate(self, points):
