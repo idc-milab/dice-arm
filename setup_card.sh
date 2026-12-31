@@ -18,7 +18,8 @@ check; diskutil unmountDisk "$D"
 N=$(stat -f %z "$IMG"); echo "Writing $((N/1000000)) MB, a few minutes..."
 sudo dd if="$IMG" of="/dev/r$D" bs=4m status=progress; sync
 echo; echo "Checking what was written..."
-sudo dd if="/dev/r$D" bs=4m count=$((N/4194304+1)) status=progress | head -c "$N" | cmp - "$IMG" || { echo "THE CARD DID NOT KEEP THE DATA. Use another card."; exit 1; }
+# macOS opens the card's first partition right after writing and changes a few bytes there, so compare only the Linux partition here
+P=545259520; sudo dd if="/dev/r$D" bs=4m skip=$((P/4194304)) count=$(((N-P)/4194304+1)) status=progress | head -c $((N-P)) | cmp - <(tail -c +$((P+1)) "$IMG") || { echo "THE CARD DID NOT KEEP THE DATA. Use another card."; exit 1; }
 diskutil mountDisk "$D" >/dev/null || true
 for i in $(seq 20); do B=$(diskutil info -plist "${D}s1" | plutil -extract MountPoint raw - 2>/dev/null || true); [ -n "$B" ] && break; sleep 1; done
 [ -f "$B/user-data" ] || { echo "Could not open the card after writing."; exit 1; }
