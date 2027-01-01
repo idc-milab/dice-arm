@@ -212,7 +212,7 @@ class Worker:
         try:
             c = np.array([b.x, b.y]) - [x, y]; x, y = np.array([x, y]) + c / np.linalg.norm(c) * .0115          # touch it a little on the inner side
             room, pitch = max((b.hand_room(x, y, top, self.half, math.radians(p)), -abs(p - 90)) for p in self.tilts(x, y, top)); pitch = math.radians(90 + pitch)
-            if room < -.008: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm)."); return False
+            if room < -.008: self.say(f"Even the closed fingers don't fit there ({room*1000:.0f} mm). Move the die, or slide the box onto the green outline."); return False
             m = np.array([b.x, b.y]) - [x, y]; far = float(np.linalg.norm(m)); go = min(.055, far); tx, ty = np.array([x, y]) + m / far * go
             self.say(f"Too close to a wall. Pulling the die {go*1000:.0f} mm towards the middle, hand tilted {90-math.degrees(pitch):.0f} deg."); a.grip(0)
             if not self.quiet(): self.say("Something keeps moving, not going down."); return False
@@ -226,9 +226,9 @@ class Worker:
         self.to_look()
         if not self.box_free(): self.say("The box isn't free, not going in."); return False
         d = self.see_still(); from box import refine
-        n, s, mm = refine(b, a.picture(), a.joints(), self.par, self.tz)
+        n, s, mm = refine(b, a.picture(), a.joints(), self.par, self.tz, self.locate(d) if d else None)
         if mm > 2: self.say(f"The box moved {mm:.0f} mm.")
-        if mm > 35: self.say("That is too far to trust; look at the box again."); return False
+        if mm > 35: self.say("The box is not where I expect it. Slide it onto the green outline in the picture."); return False
         self.use_box(n, self.die_z - self.tz); b = self.box; json.dump(dict(box=[b.x, b.y, b.th, b.L, b.W]), open(BOX, "w"))
         if not d: self.say("I can't see the red die in the box."); return False
         x, y = self.locate(d); a.grip(1); p = self.aim(x, y, over)

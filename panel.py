@@ -8,7 +8,7 @@ import cv2
 HERE = os.path.dirname(os.path.abspath(__file__))
 REST = [math.radians(v) for v in (0, -102, 80, 46)]
 # which actions make sense in which state
-ALLOWED = {"resting": ("pick", "round"), "ready": ("pick", "round", "fold"), "holding": ("throw", "open", "fold"), "stopped": ("pick", "fold", "open"), "busy": ("stop",)}
+ALLOWED = {"resting": ("pick", "round", "off"), "ready": ("pick", "round", "fold"), "holding": ("throw", "open", "fold"), "stopped": ("pick", "fold", "open"), "busy": ("stop",)}
 
 
 class Controller:
@@ -17,7 +17,7 @@ class Controller:
     def __init__(self, make=None):
         self.make = make or self.real; self.w = None; self.state = "resting"; self.doing = None; self.place = "box"; self.note = ""
         self.log = collections.deque(maxlen=40); self.count = dict(picked=0, tried=0, thrown=0); self.lock = threading.Lock(); self.frame = None; self.frame_t = 0
-        self.cam = None; self.cam_lock = threading.Lock(); self.cam_error = None
+        self.cam = None; self.cam_lock = threading.Lock(); self.cam_error = None; self.q = None
 
     # --- camera: one owner, shared by the page and the arm
     def picture(self):
@@ -30,7 +30,27 @@ class Controller:
 
     def jpeg(self):
         if self.state != "busy" and time.time() - self.frame_t > .4: self.picture()      # while the arm works, show the pictures it takes itself
-        return cv2.imencode(".jpg", cv2.resize(self.frame, None, fx=.6, fy=.6), [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+        im = self.outline(self.frame) if self.state != "busy" else self.frame
+        return cv2.imencode(".jpg", cv2.resize(im, None, fx=.6, fy=.6), [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+
+    def outline(self, im):
+        """Draw where the arm believes the rim of the box is, so a person can slide the box onto it."""
+        w = self.w
+        if self.place != "box" or w is None or w.box is None or self.q is None: return im
+        import numpy as np, cammodel
+        im = im.copy(); K = w.box.corners(); L = [cammodel.project_many(w.par, self.q, [(*(A + k * (B - A)), w.tz + w.box.H) for k in np.linspace(0, 1, 25)]) for A, B in zip(K, np.roll(K, -1, 0))]
+        cv2.polylines(im, [np.concatenate(L).astype(int)], True, (70, 200, 60), 3); return im
+
+    def look_first(self):
+        """After a restart the arm may still be up and holding: say so instead of calling it resting."""
+        if self.make != self.real: return
+        try:
+            import glob
+            from realarm import RealArm, TORQUE
+            a = RealArm(glob.glob("/dev/ttyACM*")[0])
+            if a.rd(12, TORQUE, 1): self.state = "stopped"; self.say("The arm is up and holding.")
+            a.port.closePort()
+        except Exception as e: self.say(f"Motors not checked: {e}")
 
     # --- the arm
     @staticmethod
@@ -61,8 +81,13 @@ class Controller:
             self.say("Stop pressed."); return None
         with self.lock:
             if cmd not in ALLOWED[self.state]: return f"not possible now ({self.state})"
+            if cmd == "off": self.say("The Pi is shutting down. Wait 15 seconds, then disconnect the battery."); self.power_off(); return None
             before, self.state, self.doing = self.state, "busy", cmd
         threading.Thread(target=self.run, args=(cmd, before), daemon=True).start(); return None
+
+    def power_off(self):
+        """Only from the resting pose. Needs no sign-in, so anyone in the lab can switch the Pi off properly."""
+        if self.make == self.real: threading.Timer(1.5, lambda: os.system("sudo systemctl poweroff")).start()
 
     def set_place(self, place):
         if place not in ("box", "table"): return "unknown place"
@@ -111,6 +136,8 @@ class Controller:
         except BaseException as e:                                           # also SystemExit from deeper code
             self.say(f"Stopped: {e}")
             if self.w is None: end = before
+        try: self.q = self.w.arm.joints() if self.w else None               # read here: only this thread talks to the motors
+        except Exception: self.q = None
         self.state, self.doing = end, None
 
     def table_throw(self):
@@ -141,7 +168,7 @@ def handler(c):
             # the special header keeps other web pages in the same browser from pressing buttons here
             if self.headers.get("X-Arm") != "1": return self.send(403, "text/plain", b"no")
             what, _, arg = self.path.strip("/").partition("/")
-            err = c.ask(arg) if what == "do" and arg in ("pick", "throw", "round", "open", "fold", "stop") else c.set_place(arg) if what == "place" else "unknown"
+            err = c.ask(arg) if what == "do" and arg in ("pick", "throw", "round", "open", "fold", "stop", "off") else c.set_place(arg) if what == "place" else "unknown"
             self.send(409 if err else 200, "application/json", json.dumps(dict(error=err, **c.view())).encode())
 
         def log_message(self, *a): pass
@@ -152,5 +179,5 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=8000); ap.add_argument("--demo", action="store_true"); o = ap.parse_args()
     if o.demo:
         from demo_arm import make; c = Controller(make)
-    else: c = Controller()
+    else: c = Controller(); c.look_first()
     print(f"control page on port {o.port}", flush=True); ThreadingHTTPServer(("0.0.0.0", o.port), handler(c)).serve_forever()

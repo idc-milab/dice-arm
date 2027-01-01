@@ -18,7 +18,7 @@ ok("opening the page moves nothing and leaves the motors loose", A.t == r0 and n
 ok("a press from another web page is refused", post("/do/pick", {})[0] == 403 and A.t == r0)
 ok("throwing with nothing in the hand is refused", post("/do/throw")[0] == 409)
 ok("pick starts", post("/do/pick")[0] == 200); ok("a second press meanwhile is refused", post("/do/round")[0] == 409); ok("picked", wait() == "holding" and A.held)
-post("/do/throw"); ok("thrown", wait() == "ready" and not A.held and c.count["thrown"] == 1)
+import numpy as np; ok("the outline is drawn on the picture", np.abs(c.outline(c.picture()).astype(int) - c.frame).sum() > 1e5); post("/do/throw"); ok("thrown", wait() == "ready" and not A.held and c.count["thrown"] == 1)
 demo_arm.DIE[:] = [.186, -.098]; post("/do/pick"); q = list(A.t)
 while c.state == "busy" and max(abs(x - y) for x, y in zip(A.t, q)) < 60: time.sleep(.002)          # it is really moving now
 post("/do/stop"); time.sleep(.1); p = list(A.t); s = wait(5); time.sleep(.6); ok("stop works in mid-movement: still within 0.1 s", s == "stopped" and A.t == p and max(abs(x - y) for x, y in zip(p, q)) >= 60); ok("and the arm keeps holding", A.on)
@@ -35,4 +35,5 @@ x0, y0 = path[0][:2]; side = [math.hypot(x - x0, y - y0) for x, y, z in path if 
 demo_arm.DIE[:] = [.186, -.098]; post("/do/round"); ok("a full round ends folded and loose", wait(90) == "resting" and not A.on and c.count["thrown"] == 2)
 demo_arm.DIE[0] = None; post("/do/pick"); ok("no die: says so and stays ready", wait() == "ready" and "can't see" in c.note); post("/do/fold"); wait()
 ok("switch to the table", post("/place/table")[0] == 200); demo_arm.DIE[:] = [.17, 0]; post("/do/pick"); ok("picks on the table", wait() == "holding"); post("/do/throw"); ok("table throw", wait() == "ready")
+ok("no shutdown while the arm is up", post("/do/off")[0] == 409); post("/do/fold"); wait(); ok("shutdown offered at rest", post("/do/off")[0] == 200 and "shutting down" in c.note)
 print(f"{sum(R)} of {len(R)} passed"); raise SystemExit(0 if all(R) else 1)
