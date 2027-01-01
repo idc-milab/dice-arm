@@ -51,7 +51,9 @@ From a Mac instead: plug the OpenCR's USB cable into the Mac, `python3 -m venv .
 
 On 31.12.2026 the page was used on the real arm for the first time: it picked and threw, but **only 1 of 5 pick attempts worked, after the box had been moved** while packing. The box is clear plastic, and the arm mistook the edge of the table for its rim. Until this is solved, keep the box where it stood, or find it again with `tools/box_look.py` and `tools/box_fit.py`. The final bowl will be fixed to the robot, so this should go away with it.
 
-The version on the Pi is the one in `main` (31.12.2026).
+**A fix is waiting in the branch `moved-box-fix`, not yet tried on the real arm.** It shows the place where the arm expects the box as a green outline on the page's picture, so you can slide the box onto it; it follows small shifts more steadily; and it adds a shut-down button. In saved pictures it followed shifts of up to 3 cm to within 4 mm. Finding a box that was moved further by itself did not work well next to the table's corner. To install it, copy that branch to the Pi and run `setup/install_panel.sh` there (needs sign-in to the Pi).
+
+The version on the Pi is the one tagged `ran-on-pi-2026-12-31`.
 
 ## Hardware
 
